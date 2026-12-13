@@ -32,20 +32,44 @@ flag {
     description: "This flags controls updates to ranging stack for 25Q4"
     bug: "398835649"
 }
-
-flag {
-    name: "ranging_technology_transitioning"
-    namespace: "uwb"
-    description: "This flag controls technology transitioning during an ongoing ranging session"
-    bug: "448471949"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 flag {
     name: "ranging_stack_updates_26_q_2"
     is_exported: true
     namespace: "uwb"
     description: "This flags controls updates to ranging stack for 26Q2"
     bug: "433583754"
+}
+
+flag {
+    name: "ranging_stack_updates_26_q_4"
+    is_exported: true
+    namespace: "uwb"
+    description: "This flags controls updates to ranging stack for 26Q4"
+    bug: "492232156"
+}
+
+flag {
+    name: "ranging_ble_cs_tak_bug_fix_updates_26_q_4"
+    namespace: "uwb"
+    description: "This flags controls ble cs tak bug fixes to ranging stack for 26Q4"
+    bug: "543615880"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "ranging_location_enabled"
+    is_exported: true
+    namespace: "uwb"
+    description: "This flags controls Fused Location Provider ranging technology integration"
+    bug: "514772985"
+}
+
+flag {
+    name: "ranging_stack_updates_27_q_2"
+    is_exported: true
+    namespace: "uwb"
+    description: "This flags controls updates to ranging stack for 27Q2"
+    bug: "540925309"
 }

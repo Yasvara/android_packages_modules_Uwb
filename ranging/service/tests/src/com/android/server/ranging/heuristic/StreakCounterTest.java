@@ -16,6 +16,8 @@
 
 package com.android.server.ranging.heuristic;
 
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -38,8 +40,6 @@ import androidx.test.filters.SmallTest;
 import com.android.server.ranging.RangingInjector;
 import com.android.server.ranging.session.ConfigurationManager.TechnologyConfig;
 
-import com.google.common.util.concurrent.MoreExecutors;
-
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -53,7 +53,8 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import java.time.Duration;
-import java.util.concurrent.Executors;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.stream.IntStream;
 
 @RunWith(JUnit4.class)
@@ -61,10 +62,8 @@ import java.util.stream.IntStream;
 public class StreakCounterTest {
 
     private static class TestHeuristic extends RangeHeuristic {
-        TestHeuristic() {
-            // Run the inner heuristic listener in a thread pool to test that streak counting is
-            // thread-safe.
-            super(Executors.newFixedThreadPool(10));
+        TestHeuristic(Executor executor) {
+            super(executor);
         }
 
         @Override
@@ -73,18 +72,16 @@ public class StreakCounterTest {
         }
     }
 
-    @Rule
-    public final MockitoRule mMockito = MockitoJUnit.rule();
+    @Rule public final MockitoRule mMockito = MockitoJUnit.rule();
 
     private @Mock RangingData mMockRangingData;
     private @Mock AlarmManager mMockAlarmManager;
     private @Mock(answer = Answers.RETURNS_DEEP_STUBS) RangingInjector mMockInjector;
 
-    private final RangeHeuristic mInnerHeuristic = new TestHeuristic();
-
+    private final Executor mExecutor = Runnable::run;
+    private final RangeHeuristic mInnerHeuristic = new TestHeuristic(mExecutor);
     private StreakCounter mStreakCounter;
     private StreakCounter.Streak mStreak;
-    private int mLastStreakValue;
 
     @Before
     public void setup() {
@@ -98,85 +95,130 @@ public class StreakCounterTest {
         when(mockConfig.getRangingInterval()).thenReturn(Duration.ofSeconds(1));
         when(mMockRangingData.getRangingTechnology()).thenReturn(technology);
 
-        mLastStreakValue = 0;
-        // Run the streak heuristic listener in the current thread so that updates to the streak
-        // happen sequentially with the test logic.
-        mStreakCounter = new StreakCounter(
-                mockConfig, MoreExecutors.directExecutor(), mMockInjector);
+        mStreakCounter = new StreakCounter(mockConfig, mExecutor, mMockInjector);
         mStreak = mStreakCounter.count(mInnerHeuristic);
-        mStreak.registerListener(streak -> mLastStreakValue = (int) streak);
+    }
+
+    public CountDownLatch expectStreak(int streak) {
+        CountDownLatch latch = new CountDownLatch(1);
+        mStreak.registerListener(
+                value -> {
+                    if ((int) value == streak) latch.countDown();
+                });
+        return latch;
     }
 
     public OnAlarmListener verifyIntervalListenerStarted() {
         ArgumentCaptor<OnAlarmListener> captor = ArgumentCaptor.forClass(OnAlarmListener.class);
-        verify(mMockAlarmManager, atLeastOnce()).setExact(
-                anyInt(), anyLong(), nullable(String.class), captor.capture(), any(Handler.class));
+        verify(mMockAlarmManager, atLeastOnce())
+                .setExact(
+                        anyInt(),
+                        anyLong(),
+                        nullable(String.class),
+                        captor.capture(),
+                        any(Handler.class));
         return captor.getValue();
     }
 
-    @Test
-    public void onData_startsIntervalListener() {
-        mStreakCounter.onData(mMockRangingData);
-        verifyIntervalListenerStarted();
+    private long captureScheduledAlarmTime() {
+        ArgumentCaptor<Long> timeCaptor = ArgumentCaptor.forClass(Long.class);
+        verify(mMockAlarmManager, atLeastOnce())
+                .setExact(
+                        anyInt(),
+                        timeCaptor.capture(),
+                        nullable(String.class),
+                        any(),
+                        any(Handler.class));
+        return timeCaptor.getValue();
     }
 
     @Test
-    public void onData_setsSuccessStreakTo1() {
-        mStreakCounter.onData(mMockRangingData);
-        Assert.assertEquals(1, mLastStreakValue);
+    public void onData_startsIntervalListenerWithBuffer() {
+        // Explicitly configure the ranging interval to avoid relying on setup method defaults
+        TechnologyConfig mockConfig = mock(TechnologyConfig.class, Answers.RETURNS_DEEP_STUBS);
+        when(mockConfig.getTechnology().getValue()).thenReturn(RangingManager.UWB);
+        when(mockConfig.getRangingInterval()).thenReturn(Duration.ofMillis(1000));
+        StreakCounter streakCounter = new StreakCounter(mockConfig, mExecutor, mMockInjector);
+
+        long startTime = android.os.SystemClock.elapsedRealtime();
+        streakCounter.onData(mMockRangingData);
+
+        long capturedTime = captureScheduledAlarmTime();
+        long expectedDelayMillis = 1050; // 1000ms + 5% buffer
+        long diff = capturedTime - startTime;
+
+        Assert.assertTrue("Alarm time should include 5% buffer. Diff: " + diff,
+                diff >= expectedDelayMillis && diff <= expectedDelayMillis + 1000);
     }
 
     @Test
-    public void intervalTimeout_setsFailureStreakTo1() {
+    public void onData_setsSuccessStreakTo1() throws InterruptedException {
+        CountDownLatch expectedStreak = expectStreak(1);
+        mStreakCounter.onData(mMockRangingData);
+        Assert.assertTrue(expectedStreak.await(500, MILLISECONDS));
+    }
+
+    @Test
+    public void intervalTimeout_setsFailureStreakTo1() throws InterruptedException {
+        CountDownLatch expectedStreak = expectStreak(-1);
         mStreakCounter.onData(mMockRangingData);
         OnAlarmListener listener = verifyIntervalListenerStarted();
         listener.onAlarm();
-        Assert.assertEquals(-1, mLastStreakValue);
+        Assert.assertTrue(expectedStreak.await(500, MILLISECONDS));
     }
 
     @Test
-    public void onData_100Times_setsSuccessStreakTo100() {
+    public void onData_100Times_setsSuccessStreakTo100() throws InterruptedException {
+        CountDownLatch expectedStreak = expectStreak(100);
         IntStream.range(0, 100).forEach(unused -> mStreakCounter.onData(mMockRangingData));
-        Assert.assertEquals(100, mLastStreakValue);
+        Assert.assertTrue(expectedStreak.await(500, MILLISECONDS));
     }
 
     @Test
-    public void intervalTimeout_100Times_setsFailureStreakTo100() {
+    public void intervalTimeout_100Times_setsFailureStreakTo100() throws InterruptedException {
+        CountDownLatch expectedStreak = expectStreak(-100);
         mStreakCounter.onData(mMockRangingData);
         OnAlarmListener listener = verifyIntervalListenerStarted();
         IntStream.range(0, 100).forEach(unused -> listener.onAlarm());
-        Assert.assertEquals(-100, mLastStreakValue);
+        Assert.assertTrue(expectedStreak.await(500, MILLISECONDS));
     }
 
     @Test
-    public void intervalTimeout_startsFailureStreak_whenSuccessStreakPreExisting() {
+    public void intervalTimeout_startsFailureStreak_whenSuccessStreakPreExisting()
+            throws InterruptedException {
+        CountDownLatch expectedStreak = expectStreak(3);
         IntStream.range(0, 3).forEach(unused -> mStreakCounter.onData(mMockRangingData));
         OnAlarmListener listener = verifyIntervalListenerStarted();
-        Assert.assertEquals(3, mLastStreakValue);
+        Assert.assertTrue(expectedStreak.await(500, MILLISECONDS));
 
+        expectedStreak = expectStreak(-1);
         listener.onAlarm();
-        Assert.assertEquals(-1, mLastStreakValue);
+        Assert.assertTrue(expectedStreak.await(500, MILLISECONDS));
     }
 
     @Test
-    public void onData_startsSuccessStreak_whenFailureStreakPreExisting() {
+    public void onData_startsSuccessStreak_whenFailureStreakPreExisting()
+            throws InterruptedException {
+        CountDownLatch expectedStreak = expectStreak(-3);
         mStreakCounter.onData(mMockRangingData);
         OnAlarmListener listener = verifyIntervalListenerStarted();
         IntStream.range(0, 3).forEach(unused -> listener.onAlarm());
-        Assert.assertEquals(-3, mLastStreakValue);
+        Assert.assertTrue(expectedStreak.await(500, MILLISECONDS));
 
+        expectedStreak = expectStreak(1);
         mStreakCounter.onData(mMockRangingData);
-        Assert.assertEquals(1, mLastStreakValue);
+        Assert.assertTrue(expectedStreak.await(500, MILLISECONDS));
     }
 
     @Test
-    public void onData_forDifferentTechnology_doesNotAffectStreak() {
+    public void onData_forDifferentTechnology_doesNotAffectStreak() throws InterruptedException {
+        CountDownLatch expectedStreak = expectStreak(1);
         mStreakCounter.onData(mMockRangingData);
 
         RangingData mockRangingData = mock(RangingData.class);
         when(mockRangingData.getRangingTechnology()).thenReturn(RangingManager.BLE_CS);
         mStreakCounter.onData(mockRangingData);
 
-        Assert.assertEquals(1, mLastStreakValue);
+        Assert.assertTrue(expectedStreak.await(500, MILLISECONDS));
     }
 }

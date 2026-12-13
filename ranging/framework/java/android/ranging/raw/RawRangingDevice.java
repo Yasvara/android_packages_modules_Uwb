@@ -17,9 +17,11 @@
 package android.ranging.raw;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.SuppressLint;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.ranging.RangingDevice;
@@ -28,6 +30,7 @@ import android.ranging.ble.cs.BleCsConstants;
 import android.ranging.ble.cs.BleCsRangingParams;
 import android.ranging.ble.rssi.BleRssiConstants;
 import android.ranging.ble.rssi.BleRssiRangingParams;
+import android.ranging.location.LocationRangingParams;
 import android.ranging.uwb.DlTdoaRangingParams;
 import android.ranging.uwb.UwbConstants;
 import android.ranging.uwb.UwbRangingCapabilities;
@@ -62,9 +65,8 @@ public final class RawRangingDevice implements Parcelable {
 
     /**
      * Defines the configuration IDs for different ranging scenarios.
-     *
-     * @hide
      */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @Target({ElementType.TYPE_USE})
     @IntDef({
@@ -85,6 +87,7 @@ public final class RawRangingDevice implements Parcelable {
      *     <li> WiFi Rtt - 256 milliseconds if
      *     {@link RttRangingCapabilities#hasPeriodicRangingHardwareFeature()} is true, 512
      *     milliseconds otherwise. </li>
+     *     <li> WiFi PD - 256 milliseconds. </li>
      * </ul>
      */
     public static final int UPDATE_RATE_NORMAL = 1;
@@ -96,6 +99,7 @@ public final class RawRangingDevice implements Parcelable {
      *     <li> BLE RSSI - 3 seconds. </li>
      *     <li> BLE CS - 5 seconds. </li>
      *     <li> WiFi Rtt - 8192 milliseconds otherwise. </li>
+     *     <li> WiFi PD - 512 milliseconds. </li>
      * </ul>
      */
     public static final int UPDATE_RATE_INFREQUENT = 2;
@@ -112,6 +116,7 @@ public final class RawRangingDevice implements Parcelable {
      *     <li> WiFi Rtt - 128 milliseconds if
      *     {@link RttRangingCapabilities#hasPeriodicRangingHardwareFeature()} is true, 256
      *     milliseconds otherwise. </li>
+     *     <li> WiFi PD - 128 milliseconds. </li>
      * </ul>
      */
     public static final int UPDATE_RATE_FREQUENT = 3;
@@ -123,6 +128,7 @@ public final class RawRangingDevice implements Parcelable {
     private final RttStationRangingParams mRttStationRangingParams;
     private final WifiPdRangingParams mWifiPdRangingParams;
     private final DlTdoaRangingParams mDlTdoaRangingParams;
+    private final LocationRangingParams mLocationRangingParams;
 
     private RawRangingDevice(Builder builder) {
         mRangingDevice = builder.mRangingDevice;
@@ -133,6 +139,7 @@ public final class RawRangingDevice implements Parcelable {
         mRttStationRangingParams = builder.mRttStationRangingParams;
         mWifiPdRangingParams = builder.mWifiPdRangingParams;
         mDlTdoaRangingParams = builder.mDlTdoaRangingParams;
+        mLocationRangingParams = builder.mLocationRangingParams;
     }
 
 
@@ -154,6 +161,8 @@ public final class RawRangingDevice implements Parcelable {
                 WifiPdRangingParams.class);
         mDlTdoaRangingParams = in.readParcelable(DlTdoaRangingParams.class.getClassLoader(),
                 DlTdoaRangingParams.class);
+        mLocationRangingParams = in.readParcelable(LocationRangingParams.class.getClassLoader(),
+                LocationRangingParams.class);
     }
 
     @Override
@@ -166,6 +175,7 @@ public final class RawRangingDevice implements Parcelable {
         dest.writeParcelable(mRttStationRangingParams, flags);
         dest.writeParcelable(mWifiPdRangingParams, flags);
         dest.writeParcelable(mDlTdoaRangingParams, flags);
+        dest.writeParcelable(mLocationRangingParams, flags);
     }
 
     @NonNull
@@ -265,6 +275,17 @@ public final class RawRangingDevice implements Parcelable {
     }
 
     /**
+     * Returns the location ranging parameters, if applicable.
+     *
+     * @return the {@link LocationRangingParams}, or {@code null} if not set.
+     */
+    @Nullable
+    @FlaggedApi(Flags.FLAG_RANGING_LOCATION_ENABLED)
+    public LocationRangingParams getLocationRangingParams() {
+        return mLocationRangingParams;
+    }
+
+    /**
      * Returns a map of ranging technologies to their corresponding ranging interval durations for
      * available ranging technologies parameters.
      *
@@ -324,6 +345,10 @@ public final class RawRangingDevice implements Parcelable {
             map.put(RangingManager.WIFI_PD, Duration.ofMillis(wifiPdUpdateRateMs));
 
         }
+        if (mLocationRangingParams != null) {
+            Duration locationUpdateInterval = mLocationRangingParams.getUpdateInterval();
+            map.put(RangingManager.LOCATION, locationUpdateInterval);
+        }
         return map;
     }
 
@@ -344,6 +369,7 @@ public final class RawRangingDevice implements Parcelable {
         private RttStationRangingParams mRttStationRangingParams;
         private WifiPdRangingParams mWifiPdRangingParams;
         private DlTdoaRangingParams mDlTdoaRangingParams;
+        private LocationRangingParams mLocationRangingParams;
 
         /**
          * Sets the ranging device.
@@ -438,18 +464,38 @@ public final class RawRangingDevice implements Parcelable {
             return this;
         }
 
-
         /**
          * Sets the DL-TDOA ranging parameters.
+         *
+         * <p>Requires {@code android.Manifest.permission.ACCESS_FINE_LOCATION} permission. If
+         * ranging is initiated or active while the calling application is in the background, {@code
+         * android.Manifest.permission.ACCESS_BACKGROUND_LOCATION} is also required. See <a
+         * href="https://developer.android.com/develop/sensors-and-location/location/permissions">
+         * Request location permissions</a> for details on requesting location permission.
          *
          * @param params the {@link DlTdoaRangingParams} to be set.
          * @return this {@link Builder} instance for chaining calls.
          */
+        @SuppressLint("RequiresPermission")
         @NonNull
         @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_2)
         public Builder setDlTdoaRangingParams(@NonNull DlTdoaRangingParams params) {
             Objects.requireNonNull(params);
             mDlTdoaRangingParams = params;
+            return this;
+        }
+
+        /**
+         * Sets the location ranging parameters.
+         *
+         * @param params the {@link LocationRangingParams} to be set.
+         * @return this {@link Builder} instance for chaining calls.
+         */
+        @FlaggedApi(Flags.FLAG_RANGING_LOCATION_ENABLED)
+        @NonNull
+        public Builder setLocationRangingParams(@NonNull LocationRangingParams params) {
+            Objects.requireNonNull(params);
+            mLocationRangingParams = params;
             return this;
         }
 
@@ -462,7 +508,9 @@ public final class RawRangingDevice implements Parcelable {
         public RawRangingDevice build() {
             Objects.requireNonNull(this.mRangingDevice);
             if (Stream.of(mUwbRangingParams, mBleCsRangingParams, mBleRssiRangingParams,
-                            mRttRangingParams, mRttStationRangingParams, mWifiPdRangingParams, mDlTdoaRangingParams)
+                            mRttRangingParams, mRttStationRangingParams,
+                            mWifiPdRangingParams, mDlTdoaRangingParams,
+                            mLocationRangingParams)
                     .allMatch(Objects::isNull)) {
                 throw new IllegalArgumentException(
                         "At least one ranging params should be configured");
@@ -489,6 +537,8 @@ public final class RawRangingDevice implements Parcelable {
                 + mWifiPdRangingParams
                 + ", mDlTdoaRangingParams="
                 + mDlTdoaRangingParams
+                + ", mLocationRangingParams="
+                + mLocationRangingParams
                 + " }";
     }
 }

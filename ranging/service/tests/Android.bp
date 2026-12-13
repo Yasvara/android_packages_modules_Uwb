@@ -25,17 +25,26 @@ android_test {
     sdk_version: "module_current",
     min_sdk_version: "36",
     certificate: "platform",
+    libs: [
+        "android.test.runner.stubs.system",
+        "android.test.base.stubs.system",
+        "android.test.mock.stubs.system",
+    ],
     static_libs: [
         "truth",
+        "frameworks-base-testutils",
         "service-ranging-pre-jarjar",
         "framework-bluetooth.stubs.module_lib",
         "framework-wifi.stubs.module_lib",
         "framework-uwb.stubs.module_lib",
         "framework-connectivity.stubs.module_lib",
+        "framework-location.stubs.module_lib",
         "androidx.test.rules",
         "androidx.test.ext.junit",
         "androidx.test.runner",
         "mockito-target-extended-minus-junit4",
+        "flag-junit",
+        "platform-test-annotations",
     ],
     jni_libs: [
         // these are needed for Extended Mockito

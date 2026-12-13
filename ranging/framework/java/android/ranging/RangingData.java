@@ -18,8 +18,11 @@ package android.ranging;
 
 import android.annotation.ElapsedRealtimeLong;
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.SuppressLint;
+import android.annotation.SystemApi;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.ranging.RangingManager.RangingTechnology;
@@ -155,6 +158,9 @@ public final class RangingData implements Parcelable {
     /**
      * Returns the RSSI (Received Signal Strength Indicator) value.
      *
+     * <p>Note: For {@link RangingTechnology#CS}, this returns the <b>Reflector RSSI</b> measured
+     * by the remote device. For other technologies, this returns the locally measured RSSI.
+     *
      * @return The RSSI value as an integer.
      * @throws IllegalStateException if rssi is not set.
      */
@@ -195,8 +201,8 @@ public final class RangingData implements Parcelable {
      * Check if the delay spread was set.
      *
      * @return True if a delay spread value was set, false if it was not.
-     * @hide
      */
+    @Hide
     public boolean hasDelaySpread() {
         return !Double.isNaN(mDelaySpreadMeters);
     }
@@ -208,8 +214,8 @@ public final class RangingData implements Parcelable {
      * <p>Returned value will be positive if it exists</p>
      *
      * @return The delay spread in meters, or NaN if it was not set.
-     * @hide
      */
+    @Hide
     public double getDelaySpreadMeters() {
         return mDelaySpreadMeters;
     }
@@ -218,8 +224,8 @@ public final class RangingData implements Parcelable {
      * Check if the NADM value for the ranging data has been set.
      *
      * @return True if a NADM value was set, false if not.
-     * @hide
      */
+    @Hide
     public boolean hasDetectedAttackLevel() {
         return Byte.compareUnsigned(mDetectedAttackLevel, (byte) 0xff) != 0;
     }
@@ -229,8 +235,8 @@ public final class RangingData implements Parcelable {
      * represents the probability of a malicious attack being underway to the application layer.
      *
      * @return The NADM value, or 0xFF if the value is unknown.
-     * @hide
      */
+    @Hide
     public /* @android.bluetooth.le.Nadm */ byte getDetectedAttackLevel() {
         return mDetectedAttackLevel;
     }
@@ -239,8 +245,8 @@ public final class RangingData implements Parcelable {
      * Check if a velocity value is included in this ranging data.
      *
      * @return True if a velocity was set, false if not.
-     * @hide
      */
+    @Hide
     public boolean hasVelocity() {
         return !Double.isNaN(mVelocityMetersPerSec);
     }
@@ -250,8 +256,8 @@ public final class RangingData implements Parcelable {
      * devices in meters/second.
      *
      * @return the velocity in meters/second, or NaN if it was not set.
-     * @hide
      */
+    @Hide
     public double getVelocityMetersPerSec() {
         return mVelocityMetersPerSec;
     }
@@ -339,11 +345,9 @@ public final class RangingData implements Parcelable {
                 mVelocityMetersPerSec, mRangingDataExtras);
     }
 
-    /**
-     * Builder class for creating instances of {@link RangingData}.
-     *
-     * @hide
-     */
+    /** Builder class for creating instances of {@link RangingData}. */
+    @SystemApi
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_27_Q_2)
     public static final class Builder {
         private int mRangingTechnology = Integer.MIN_VALUE;
         private RangingMeasurement mDistance = null;
@@ -356,6 +360,31 @@ public final class RangingData implements Parcelable {
         private /* @android.bluetooth.le.Nadm */ byte mDetectedAttackLevel = (byte) 0xff;
         private double mVelocityMetersPerSec = Double.NaN;
         private RangingDataExtras mRangingDataExtras = null;
+
+        /** Default constructor for {@link Builder}. */
+        public Builder() {}
+
+        /**
+         * Constructor that initializes the builder with values from an existing {@link
+         * RangingData}.
+         *
+         * <p>Warning: this constructor does not defensive copy any fields.
+         *
+         * @param data The existing {@link RangingData} to copy values from.
+         */
+        public Builder(@NonNull RangingData data) {
+            mRangingTechnology = data.mRangingTechnology;
+            mDistance = data.mDistance;
+            mDistanceStdDevMeters = data.mDistanceStdDevMeters;
+            mAzimuth = data.mAzimuth;
+            mElevation = data.mElevation;
+            mRssi = data.mRssi;
+            mTimestamp = data.mTimestamp;
+            mDelaySpreadMeters = data.mDelaySpreadMeters;
+            mDetectedAttackLevel = data.mDetectedAttackLevel;
+            mVelocityMetersPerSec = data.mVelocityMetersPerSec;
+            mRangingDataExtras = data.mRangingDataExtras;
+        }
 
         /**
          * Sets the ranging technology.
@@ -438,13 +467,14 @@ public final class RangingData implements Parcelable {
         /**
          * Sets the standard deviation of distance in meters.
          *
-         * <p>Must be positive.</p>
+         * <p>Must be positive.
          *
          * @param stdDevMeters The standard deviation of distance in meters.
          * @return This {@link Builder} instance.
          * @throws IllegalArgumentException if the provided value is < 0.
          */
         @NonNull
+        @SuppressLint("MissingGetterMatchingBuilder")
         public Builder setDistanceStandardDeviation(double stdDevMeters) {
             if (stdDevMeters < 0) {
                 throw new IllegalArgumentException("Std Dev meters must be >= 0");
@@ -462,8 +492,8 @@ public final class RangingData implements Parcelable {
          * @param delaySpread The estimated delay spread in meters.
          * @return This {@link Builder} instance.
          * @throws IllegalArgumentException if the provided value is < 0.
-         * @hide
          */
+        @Hide
         @NonNull
         public Builder setDelaySpreadMeters(double delaySpread) {
             if (delaySpread < 0) {
@@ -480,8 +510,8 @@ public final class RangingData implements Parcelable {
          * @param detectedAttackLevel The NADM value for this measurement.
          * @return This {@link Builder} instance.
          * @throws IllegalArgumentException If the provided NADM value is invalid.
-         * @hide
          */
+        @Hide
         @NonNull
         public Builder setDetectedAttackLevel(
                 /* @android.bluetooth.le.Nadm */ byte detectedAttackLevel) {
@@ -495,8 +525,8 @@ public final class RangingData implements Parcelable {
          *
          * @param velocity The estimated velocity in meters.
          * @return This {@link Builder} instance.
-         * @hide
          */
+        @Hide
         @NonNull
         public Builder setVelocityMetersPerSec(double velocity) {
             mVelocityMetersPerSec = velocity;
@@ -510,7 +540,7 @@ public final class RangingData implements Parcelable {
          * @return the additional ranging data
          */
         @NonNull
-        public Builder setRangingDataExtras(RangingDataExtras rangingDataExtras) {
+        public Builder setRangingDataExtras(@Nullable RangingDataExtras rangingDataExtras) {
             mRangingDataExtras = rangingDataExtras;
             return this;
         }

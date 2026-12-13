@@ -17,6 +17,7 @@
 package android.uwb;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
@@ -36,8 +37,6 @@ import java.util.Objects;
 * <p>This class provides access to Logical Link layer parameters returned from the UWB stack.
 *
 * <p>Implements {@link Parcelable} for IPC transactions.
-*
-* @hide
 */
 @SystemApi
 @FlaggedApi(Flags.FLAG_UWB_FIRA_3_0_25Q4)
@@ -45,9 +44,8 @@ public final class LogicalLinkConnectionParams implements Parcelable {
 
     /**
      * Control field parameter for the given logical link connection.
-     *
-     * @hide
      */
+    @Hide
     @IntDef(prefix = "CONTROL_FIELD_", value = {
             CONTROL_FIELD_MAX_LL_SDU_SIZE,
             CONTROL_FIELD_MAX_LL_PDU_SIZE,

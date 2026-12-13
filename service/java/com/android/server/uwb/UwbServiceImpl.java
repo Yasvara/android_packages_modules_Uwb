@@ -19,6 +19,7 @@ package com.android.server.uwb;
 import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 import static android.uwb.UwbManager.AdapterStateCallback.STATE_ENABLED_HW_IDLE;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.bluetooth.BluetoothDevice.BluetoothAddress;
 import android.content.AttributionSource;
@@ -52,6 +53,7 @@ import android.uwb.UwbAddress;
 import android.uwb.UwbManager;
 import android.uwb.UwbManager.AddressType;
 import android.uwb.timesync.ITimesyncCallbackListener;
+import android.uwb.timesync.TimesyncConfig;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.modules.utils.build.SdkLevel;
@@ -78,24 +80,31 @@ public class UwbServiceImpl extends IUwbAdapter.Stub {
     private static final String TAG = "UwbServiceImpl";
 
     /**
-     * @hide constant copied from {@link Settings.Global}
+     * constant copied from {@link Settings.Global}
      * TODO(b/274636414): Migrate to official API in Android V.
      */
+    @Hide
     private static final String SETTINGS_RADIO_UWB = "uwb";
+
     /**
-     * @hide constant copied from {@link Settings.Global}
+     * constant copied from {@link Settings.Global}
      * TODO(b/274636414): Migrate to official API in Android V.
      */
+    @Hide
     @VisibleForTesting
     public static final String SETTINGS_SATELLITE_MODE_RADIOS = "satellite_mode_radios";
+
     /**
-     * @hide constant copied from {@link Settings.Global}
+     * constant copied from {@link Settings.Global}
      * TODO(b/274636414): Migrate to official API in Android V.
      */
+    @Hide
     @VisibleForTesting
     public static final String SETTINGS_SATELLITE_MODE_ENABLED = "satellite_mode_enabled";
     @VisibleForTesting
     public static final int INITIALIZATION_RETRY_TIMEOUT_MS = 10_000;
+    @VisibleForTesting
+    public static final int MAX_INITIALIZATION_RETRY_COUNT = 4;
 
     private final Context mContext;
     private final UwbInjector mUwbInjector;
@@ -104,6 +113,8 @@ public class UwbServiceImpl extends IUwbAdapter.Stub {
     private final UwbTimesyncManager mUwbTimesyncManager;
 
     private boolean mUwbUserRestricted;
+
+    private int mInitializationRetryCount = 0;
 
     private UwbServiceCore.InitializationFailureListener mInitializationFailureListener;
 
@@ -114,18 +125,23 @@ public class UwbServiceImpl extends IUwbAdapter.Stub {
         mUwbServiceCore = uwbInjector.getUwbServiceCore();
         mUwbTimesyncManager = uwbInjector.getUwbTimesyncManager();
         mInitializationFailureListener = () -> {
-            Log.i(TAG, "Initialization failed, retry initialization after "
-                    + INITIALIZATION_RETRY_TIMEOUT_MS + "ms");
-            mUwbServiceCore.getHandler().postDelayed(() -> {
-                try {
-                    mUwbServiceCore.restart();
-                } catch (Exception e) {
-                    Log.e(TAG, "Unable to restart UWB", e);
-                }
-            }, INITIALIZATION_RETRY_TIMEOUT_MS);
-            // Remove initialization failure listener after first retry attempt to avoid
-            // continuously retrying.
-            mUwbServiceCore.removeInitializationFailureListener(mInitializationFailureListener);
+            if (mInitializationRetryCount < MAX_INITIALIZATION_RETRY_COUNT) {
+                mInitializationRetryCount++;
+                Log.i(TAG, "Initialization failed, retry initialization after "
+                        + INITIALIZATION_RETRY_TIMEOUT_MS + "ms");
+                mUwbServiceCore.getHandler().postDelayed(() -> {
+                    try {
+                        mUwbServiceCore.restart();
+                    } catch (Exception e) {
+                        Log.e(TAG, "Unable to restart UWB", e);
+                    }
+                }, INITIALIZATION_RETRY_TIMEOUT_MS);
+            } else {
+                Log.i(TAG, "Initialization failed, max retry count reached");
+                // Remove initialization failure listener after max retry attempts to avoid
+                // continuously retrying.
+                mUwbServiceCore.removeInitializationFailureListener(mInitializationFailureListener);
+            }
         };
         mUwbServiceCore.addInitializationFailureListener(mInitializationFailureListener);
         mUwbUserRestricted = isUwbUserRestricted();
@@ -174,6 +190,11 @@ public class UwbServiceImpl extends IUwbAdapter.Stub {
         pw.println();
         mUwbInjector.getUwbConfigStore().dump(fd, pw, args);
         pw.println();
+        try {
+            pw.println("UWB specification: " + getSpecificationInfo(null));
+        } catch (RemoteException e) {
+            pw.println("Exception while getting UWB specification: " + e);
+        }
         if (isUwbEnabled() && (mUwbServiceCore.getAdapterState()
                 != UwbManager.AdapterStateCallback.STATE_DISABLED
                     && mUwbServiceCore.getAdapterState() != STATE_ENABLED_HW_IDLE)) {
@@ -308,6 +329,12 @@ public class UwbServiceImpl extends IUwbAdapter.Stub {
         enforceUwbPrivilegedPermission();
         mUwbServiceCore.unregisterTimesyncCallback(callback,
                 new BluetoothAddress(address, addressType));
+    }
+
+    @Override
+    public TimesyncConfig getTimesyncConfig() throws RemoteException {
+        enforceUwbPrivilegedPermission();
+        return mUwbServiceCore.getTimesyncConfig();
     }
 
     @Override

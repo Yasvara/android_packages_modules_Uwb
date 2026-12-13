@@ -34,6 +34,7 @@ import static org.mockito.Mockito.when;
 import android.app.AlarmManager;
 import android.content.AttributionSource;
 import android.content.Context;
+import android.ranging.DlTdoaMeasurement;
 import android.ranging.RangingConfig;
 import android.ranging.RangingData;
 import android.ranging.RangingDevice;
@@ -46,6 +47,16 @@ import android.ranging.raw.RawResponderRangingConfig;
 import android.ranging.uwb.UwbRangingParams;
 
 import androidx.test.filters.SmallTest;
+
+import android.ranging.oob.IOobSendDataListener;
+import android.ranging.oob.OobHandle;
+import com.android.server.ranging.location.LocationAdapter;
+import com.android.server.ranging.location.LocationConfig;
+import com.android.server.ranging.oob.packets.LocationUpdate;
+import com.android.server.ranging.oob.packets.Version;
+
+import static org.mockito.Mockito.verifyNoInteractions;
+
 
 import com.android.server.ranging.RangingAdapter;
 import com.android.server.ranging.RangingInjector;
@@ -175,7 +186,8 @@ public class BaseRangingSessionTest {
                 .thenReturn(Map.of(
                         UWB.getValue(), ENABLED,
                         RTT.getValue(), ENABLED,
-                        CS.getValue(), ENABLED
+                        CS.getValue(), ENABLED,
+                        RangingTechnology.LOCATION.getValue(), ENABLED
                 ));
 
         mSession = new BaseRangingSession(
@@ -389,6 +401,49 @@ public class BaseRangingSessionTest {
     }
 
     @Test
+    public void shouldReportDlTdoaData_fromTechnology() {
+        RangingDevice anchor = mock(RangingDevice.class);
+        DlTdoaMeasurement measurement = mock(DlTdoaMeasurement.class);
+
+        TechnologyConfig config = mockTechnologyConfig(UWB, anchor);
+        ImmutableSet<TechnologyConfig> configs = ImmutableSet.of(config);
+
+        setupAdapterMocks(configs);
+        mSession.start(configs);
+        Map<TechnologyConfig, RangingAdapter.Callback> adapterCallbacks =
+                verifyAdaptersStarted(configs);
+
+        // Simulate receiving DL-TDoA measurement from the adapter
+        adapterCallbacks.get(config).onDlTdoaRangingResult(anchor, measurement);
+
+        // Verifies that the measurement is correctly reported to the session listener
+        verify(mMockSessionListener).onDlTdoaResults(eq(anchor), eq(measurement));
+    }
+
+    @Test
+    public void shouldNotReportDlTdoaData_whenSessionStopped() {
+        RangingDevice anchor = mock(RangingDevice.class);
+        DlTdoaMeasurement measurement = mock(DlTdoaMeasurement.class);
+
+        TechnologyConfig config = mockTechnologyConfig(UWB, anchor);
+        ImmutableSet<TechnologyConfig> configs = ImmutableSet.of(config);
+
+        setupAdapterMocks(configs);
+        mSession.start(configs);
+        Map<TechnologyConfig, RangingAdapter.Callback> adapterCallbacks =
+                verifyAdaptersStarted(configs);
+
+        // Stop the session to change state to STOPPING
+        mSession.stop();
+
+        // Simulate receiving DL-TDoA measurement from the adapter after stopping
+        adapterCallbacks.get(config).onDlTdoaRangingResult(anchor, measurement);
+
+        // Verifies that data is not reported when session is stopping/stopped
+        verify(mMockSessionListener, never()).onDlTdoaResults(any(), any());
+    }
+
+    @Test
     public void dynamicAddOrRemovePeer_callsAdapterAddOrRemovePeer() {
         RangingDevice peer = mock(RangingDevice.class);
         TechnologyConfig config = mockTechnologyConfig(UWB, peer);
@@ -438,4 +493,53 @@ public class BaseRangingSessionTest {
         mSession.stop();
         verify(mMockAdapters.get(config)).stop();
     }
+
+
+    @Test
+    public void reportLocalLocationChanged_oobMode_doesNotSendOobData() throws Exception {
+        RangingDevice peer = mock(RangingDevice.class);
+        LocationConfig config = mock(LocationConfig.class);
+        when(config.getTechnology()).thenReturn(RangingTechnology.LOCATION);
+        when(config.getPeerDevices()).thenReturn(ImmutableSet.of(peer));
+
+        LocationAdapter adapter = mock(LocationAdapter.class);
+        when(adapter.isDynamicUpdatePeersSupported()).thenReturn(false);
+        mMockAdapters.put(config, adapter);
+        when(mMockInjector.createAdapter(any(), eq(config), any(), any())).thenReturn(adapter);
+
+        // Set session type to OOB (not RAW)
+        when(mMockRangingConfig.getRangingSessionType())
+                .thenReturn(RangingConfig.RANGING_SESSION_OOB);
+
+        // Mock OOB sender
+        IOobSendDataListener mockOobSender = mock(IOobSendDataListener.class);
+        when(mMockInjector.getOobController().getOobDataSender()).thenReturn(mockOobSender);
+
+        // Start session
+        mSession.start(ImmutableSet.of(config));
+
+        // Capture callback
+        ArgumentCaptor<RangingAdapter.Callback> callbackCaptor =
+                ArgumentCaptor.forClass(RangingAdapter.Callback.class);
+        verify(adapter).start(eq(config), any(), callbackCaptor.capture());
+        RangingAdapter.Callback adapterCallback = callbackCaptor.getValue();
+        adapterCallback.onStarted(ImmutableSet.of(peer));
+
+
+        // Trigger local location update
+        LocationUpdate update = new LocationUpdate.Builder()
+                .setVersion(Version.Current)
+                .setLatitude(Double.doubleToRawLongBits(1.0))
+                .setLongitude(Double.doubleToRawLongBits(2.0))
+                .setAltitude(Float.floatToRawIntBits(3.0f))
+                .setAccuracy((short) 4)
+                .build();
+
+        adapterCallback.onLocalLocationUpdate(peer, update);
+
+        // Verify OOB data NOT sent
+        verifyNoInteractions(mockOobSender);
+    }
+
 }
+

@@ -16,9 +16,9 @@
 
 package com.google.snippet.ranging;
 
+import static android.ranging.RangingPreference.DEVICE_ROLE_DT_TAG;
 import static android.ranging.RangingPreference.DEVICE_ROLE_INITIATOR;
 import static android.ranging.RangingPreference.DEVICE_ROLE_RESPONDER;
-import static android.ranging.RangingPreference.DEVICE_ROLE_DT_TAG;
 import static android.ranging.uwb.UwbComplexChannel.UWB_CHANNEL_9;
 import static android.ranging.uwb.UwbComplexChannel.UWB_PREAMBLE_CODE_INDEX_11;
 
@@ -26,7 +26,9 @@ import android.bluetooth.BluetoothAdapter;
 import android.net.MacAddress;
 import android.ranging.DataNotificationConfig;
 import android.ranging.RangingConfig;
+import android.ranging.RangingData;
 import android.ranging.RangingDevice;
+import android.ranging.RangingMeasurement;
 import android.ranging.RangingPreference;
 import android.ranging.SensorFusionParams;
 import android.ranging.SessionConfig;
@@ -39,6 +41,7 @@ import android.ranging.raw.RawDtTagRangingConfig;
 import android.ranging.raw.RawInitiatorRangingConfig;
 import android.ranging.raw.RawRangingDevice;
 import android.ranging.raw.RawResponderRangingConfig;
+import android.ranging.location.LocationRangingParams;
 import android.ranging.uwb.DlTdoaRangingParams;
 import android.ranging.uwb.UwbAddress;
 import android.ranging.uwb.UwbComplexChannel;
@@ -93,9 +96,7 @@ public class RangingPreferenceConverter implements SnippetObjectConverter {
                 .build();
     }
 
-    private RangingConfig getRangingParams(
-            JSONObject j, @RangingPreference.DeviceRole int role
-    ) throws JSONException {
+    private RangingConfig getRangingParams(JSONObject j, int role) throws JSONException {
         RangingConfig params = null;
 
         if (j.getInt("session_type") == RangingConfig.RANGING_SESSION_RAW) {
@@ -215,11 +216,10 @@ public class RangingPreferenceConverter implements SnippetObjectConverter {
 
     private RawRangingDevice getRawRangingDevice(JSONObject j) throws JSONException {
         RawRangingDevice.Builder builder = new RawRangingDevice.Builder();
-        builder.setRangingDevice(
-                new RangingDevice.Builder()
-                        .setUuid(UUID.fromString(j.getString("peer_id")))
-                        .build()
-        );
+        RangingDevice device = new RangingDevice.Builder()
+                .setUuid(UUID.fromString(j.getString("peer_id")))
+                .build();
+        builder.setRangingDevice(device);
         if (!j.isNull("uwb_params")) {
             builder.setUwbRangingParams(getUwbParams(j.getJSONObject("uwb_params")));
         }
@@ -239,7 +239,19 @@ public class RangingPreferenceConverter implements SnippetObjectConverter {
         if (!j.isNull("dltdoa_params")) {
             builder.setDlTdoaRangingParams(getDlTdoaParams(j.getJSONObject("dltdoa_params")));
         }
+        if (!j.isNull("location_params")) {
+            builder.setLocationRangingParams(
+                    getLocationParams(j.getJSONObject("location_params"), device));
+        }
         return builder.build();
+    }
+
+    private LocationRangingParams getLocationParams(
+            JSONObject j, RangingDevice device) throws JSONException {
+        return new LocationRangingParams.Builder(mTransportHandleFactory.createOobTransport(device))
+                .setUpdateInterval(Duration.ofMillis(j.getLong("update_interval_ms")))
+                .setLocationQuality(j.getInt("location_quality"))
+                .build();
     }
 
     private WifiPdRangingParams getWifiPdParams(JSONObject j) throws JSONException {
@@ -335,6 +347,35 @@ public class RangingPreferenceConverter implements SnippetObjectConverter {
                                 : DataNotificationConfig.NOTIFICATION_CONFIG_DISABLE
                 )
                 .build();
+    }
+
+    public android.ranging.RangingData getRangingData(JSONObject j) throws JSONException {
+        android.ranging.RangingData.Builder builder = new android.ranging.RangingData.Builder();
+
+        builder.setRangingTechnology(j.getInt("ranging_technology"));
+
+        if (j.has("distance")) {
+            builder.setDistance(getRangingMeasurement(j.getJSONObject("distance")));
+        }
+        if (j.has("timestamp_millis")) {
+            builder.setTimestampMillis(j.getLong("timestamp_millis"));
+        }
+        if (j.has("rssi")) {
+            builder.setRssi(j.getInt("rssi"));
+        }
+
+        return builder.build();
+    }
+
+    private android.ranging.RangingMeasurement getRangingMeasurement(JSONObject j)
+            throws JSONException {
+        android.ranging.RangingMeasurement.Builder builder =
+                new android.ranging.RangingMeasurement.Builder();
+        builder.setMeasurement(j.getDouble("measurement"));
+        if (j.has("confidence")) {
+            builder.setConfidence(j.getInt("confidence"));
+        }
+        return builder.build();
     }
 
     private byte[] toBytes(JSONArray jArray) throws JSONException {

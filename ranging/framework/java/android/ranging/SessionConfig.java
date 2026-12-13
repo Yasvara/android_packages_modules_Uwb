@@ -17,6 +17,7 @@
 package android.ranging;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
@@ -28,6 +29,7 @@ import com.android.ranging.flags.Flags;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Defines the ranging session configurations.
@@ -110,9 +112,7 @@ public final class SessionConfig implements Parcelable {
         return mDataNotificationConfig;
     }
 
-    /**
-     * Returns whether Angle-of-arrival was requested by the app.
-     */
+    /** Returns whether hardware-provided Angle-of-arrival was requested by the app. */
     public boolean isAngleOfArrivalNeeded() {
         return mIsAngleOfArrivalNeeded;
     }
@@ -127,8 +127,8 @@ public final class SessionConfig implements Parcelable {
 
     /**
      * Antenna Mode configuration.
-     * @hide
      */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef({
             ANTENNA_MODE_OMNI,
@@ -142,7 +142,11 @@ public final class SessionConfig implements Parcelable {
     /** The "patch" antenna is used for both Tx and Rx. **/
     @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_2)
     public static final int ANTENNA_MODE_DIRECTIONAL = 1;
-    /** @hide The antenna mode is not set. **/
+
+    /**
+     * The antenna mode is not set.
+     */
+    @Hide
     public static final int ANTENNA_MODE_UNSET = 2;
 
     /**
@@ -197,12 +201,15 @@ public final class SessionConfig implements Parcelable {
         }
 
         /**
-         * Sets whether Angle of Arrival (AoA) is required for the ranging operation.
+         * Sets whether hardware-provided Angle of Arrival (AoA) is required for the ranging
+         * operation. For a more general AoA solution that does not depend on hardware support,
+         * consider using {@link
+         * SensorFusionParams.Capabilities.Builder#setAoaEstimationSupportedTechnologies(Set)}
          *
-         * <p> Defaults to false
+         * <p>Defaults to false.
          *
          * @param isAngleOfArrivalNeeded {@code true} if AoA data is required; {@code false}
-         *                               otherwise.
+         *     otherwise.
          * @return The {@link Builder} instance.
          */
         @NonNull
@@ -293,9 +300,6 @@ public final class SessionConfig implements Parcelable {
                 + "}";
     }
 
-    /**
-     * @hide
-     */
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
@@ -307,9 +311,6 @@ public final class SessionConfig implements Parcelable {
                 && Objects.equals(mDataNotificationConfig, that.mDataNotificationConfig);
     }
 
-    /**
-     * @hide
-     */
     @Override
     public int hashCode() {
         return Objects.hash(mFusionParams, mDataNotificationConfig, mIsAngleOfArrivalNeeded,

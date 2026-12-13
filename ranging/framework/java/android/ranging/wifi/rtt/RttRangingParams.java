@@ -227,9 +227,6 @@ public final class RttRangingParams implements Parcelable {
                 + " }";
     }
 
-    /**
-     * @hide
-     */
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
@@ -240,9 +237,6 @@ public final class RttRangingParams implements Parcelable {
                 && Objects.deepEquals(mMatchFilter, that.mMatchFilter);
     }
 
-    /**
-     * @hide
-     */
     @Override
     public int hashCode() {
         return Objects.hash(mServiceName, Arrays.hashCode(mMatchFilter), mRangingUpdateRate,

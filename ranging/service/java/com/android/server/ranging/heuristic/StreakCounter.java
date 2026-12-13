@@ -21,6 +21,7 @@ import android.ranging.RangingData;
 import androidx.annotation.NonNull;
 
 import com.android.server.ranging.RangingInjector;
+import com.android.server.ranging.RangingTechnology;
 import com.android.server.ranging.common.TimeoutListener;
 import com.android.server.ranging.heuristic.RangeHeuristic.HeuristicThreshold;
 import com.android.server.ranging.session.ConfigurationManager.TechnologyConfig;
@@ -31,7 +32,6 @@ import java.time.Duration;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.function.DoubleUnaryOperator;
-
 
 /**
  * Manages one or more {@link Streak} heuristics that track the same technology and therefore share
@@ -108,7 +108,15 @@ public class StreakCounter {
 
     public StreakCounter(TechnologyConfig config, Executor executor, RangingInjector injector) {
         mStreaks = new CopyOnWriteArrayList<>();
-        mIntervalTimeoutDuration = config.getRangingInterval();
+        Duration rangingInterval = config.getRangingInterval();
+        // Fused Location Provider ticks experience significant scheduling latency and jitter on physical
+        // mobile devices (occasionally arriving slightly >1.0s). A larger 2x timeout buffer is strictly
+        // required to prevent the heuristic engine from prematurely timing out and marking location ticks as failed.
+        if (config.getTechnology() == RangingTechnology.LOCATION) {
+            mIntervalTimeoutDuration = rangingInterval.multipliedBy(2);
+        } else {
+            mIntervalTimeoutDuration = rangingInterval.plus(rangingInterval.dividedBy(20));
+        }
         mIntervalTimeout = new TimeoutListener(() ->
                 mStreaks.forEach(streak ->
                         streak.onHeuristicUpdated(streak.nextStreak(Streak::failure))),
@@ -150,6 +158,10 @@ public class StreakCounter {
         return count;
     }
 
+    /**
+     * Begin tracking a provided {@code startTimeout}. If this timeout expires before data is
+     * received, the streak is set to {@link Double#NEGATIVE_INFINITY}.
+     */
     public void onStart(Duration startTimeout) {
         mIntervalTimeout.cancel();
         mStartTimeout.reset(startTimeout);

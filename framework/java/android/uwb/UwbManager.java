@@ -21,6 +21,7 @@ import static com.android.internal.util.Preconditions.checkNotNull;
 import android.Manifest.permission;
 import android.annotation.CallbackExecutor;
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
@@ -38,6 +39,7 @@ import android.os.PersistableBundle;
 import android.os.RemoteException;
 import android.util.Log;
 import android.uwb.timesync.TimesyncCallbackListener;
+import android.uwb.timesync.TimesyncConfig;
 import android.uwb.timesync.TimesyncEvent;
 
 import androidx.annotation.RequiresApi;
@@ -65,8 +67,6 @@ import java.util.function.Consumer;
  * <p> Note: This API surface uses opaque {@link PersistableBundle} params. These params are to be
  * created using the provided UWB support library. The support library is present in this
  * location on AOSP: <code>packages/modules/Uwb/service/support_lib/</code>
- *
- * @hide
  */
 @SystemApi
 @SystemService(Context.UWB_SERVICE)
@@ -86,9 +86,8 @@ public final class UwbManager {
      * Interface for receiving UWB adapter state changes
      */
     public interface AdapterStateCallback {
-        /**
-         * @hide
-         */
+
+        @Hide
         @Retention(RetentionPolicy.SOURCE)
         @IntDef(value = {
                 STATE_CHANGED_REASON_SESSION_STARTED,
@@ -99,9 +98,7 @@ public final class UwbManager {
                 STATE_CHANGED_REASON_SYSTEM_REGULATION})
         @interface StateChangedReason {}
 
-        /**
-         * @hide
-         */
+        @Hide
         @Retention(RetentionPolicy.SOURCE)
         @IntDef(value = {
                 STATE_ENABLED_INACTIVE,
@@ -156,10 +153,10 @@ public final class UwbManager {
 
         /**
          * The state when UWB is enabled by user but the hardware is not enabled since no clients
-         * have requested for it.
-         * Only sent if the device supports {@link #isUwbHwIdleTurnOffEnabled()} feature.
+         * have requested for it. Only sent if the device supports {@link
+         * #isUwbHwIdleTurnOffEnabled()} feature.
          */
-        @FlaggedApi("com.android.uwb.flags.hw_state")
+        @FlaggedApi(Flags.FLAG_HW_STATE)
         int STATE_ENABLED_HW_IDLE = 3;
 
         /**
@@ -200,9 +197,7 @@ public final class UwbManager {
             mAdfProvisionStateCallbackProxy = new AdfProvisionStateCallbackProxy();
         }
 
-        /**
-         * @hide
-         */
+        @Hide
         @Retention(RetentionPolicy.SOURCE)
         @IntDef(value = {
                 REASON_INVALID_OID,
@@ -347,20 +342,18 @@ public final class UwbManager {
 
 
     /**
-     * @hide
      * Vendor configuration successful for the session
      */
+    @Hide
     public static final int VENDOR_SET_SESSION_CONFIGURATION_SUCCESS = 0;
 
     /**
-     * @hide
      * Failure to set vendor configuration for the session
      */
+    @Hide
     public static final int VENDOR_SET_SESSION_CONFIGURATION_FAILURE = 1;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {
             VENDOR_SET_SESSION_CONFIGURATION_SUCCESS,
@@ -417,9 +410,8 @@ public final class UwbManager {
 
     /**
      * UWB Channels.
-     *
-     * @hide
      */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @Target({ElementType.TYPE_USE})
     @IntDef(
@@ -467,8 +459,8 @@ public final class UwbManager {
      *
      * @param ctx Context of the client.
      * @param adapter an instance of an {@link android.uwb.IUwbAdapter}
-     * @hide
      */
+    @Hide
     public UwbManager(@NonNull Context ctx, @NonNull IUwbAdapter adapter) {
         mContext = ctx;
         mUwbAdapter = adapter;
@@ -631,7 +623,6 @@ public final class UwbManager {
      *
      * @return {@link PersistableBundle} of the device's supported UWB protocols and parameters
      */
-    // TODO(b/205614701): Add documentation about how to find the relevant chipId
     @NonNull
     @RequiresPermission(permission.UWB_PRIVILEGED)
     public PersistableBundle getSpecificationInfo(@NonNull String chipId) {
@@ -654,7 +645,7 @@ public final class UwbManager {
      */
     @NonNull
     @RequiresPermission(permission.UWB_PRIVILEGED)
-    @FlaggedApi("com.android.uwb.flags.query_timestamp_micros")
+    @FlaggedApi(Flags.FLAG_QUERY_TIMESTAMP_MICROS)
     public long queryUwbsTimestampMicros() {
         try {
             return mUwbAdapter.queryUwbsTimestampMicros();
@@ -860,19 +851,16 @@ public final class UwbManager {
      * This feature is only turned on non-phone form factor devices which needs to keep the UWB
      * hardware turned to avoid battery drain.
      *
-     * <p>
-     * If the device supports automatically turning off UWB hardware, the state of UWB hardware
+     * <p>If the device supports automatically turning off UWB hardware, the state of UWB hardware
      * is controlled by:
-     * <li> UWB user toggle state or Airplane mode state, AND </li>
-     * <li> Whether any clients are actively enabling UWB </li>
-     * </p>
+     * <li>UWB user toggle state or Airplane mode state, AND
+     * <li>Whether any clients are actively enabling UWB
      *
      * @return true if enabled, false otherwise.
-     *
      * @see #isUwbHwEnableRequested()
      * @see #requestUwbHwEnable(boolean)
      */
-    @FlaggedApi("com.android.uwb.flags.hw_state")
+    @FlaggedApi(Flags.FLAG_HW_STATE)
     @RequiresPermission(permission.UWB_PRIVILEGED)
     public boolean isUwbHwIdleTurnOffEnabled() {
         try {
@@ -883,23 +871,20 @@ public final class UwbManager {
     }
 
     /**
-     * Whether this client has requested for UWB hardware to be enabled or disabled.
-     * Only supported on devices which supports hw idle turn off (indicated by
-     * {@link #isUwbHwIdleTurnOffEnabled()})
+     * Whether this client has requested for UWB hardware to be enabled or disabled. Only supported
+     * on devices which supports hw idle turn off (indicated by {@link
+     * #isUwbHwIdleTurnOffEnabled()})
      *
-     * <p>
-     * This does not indicate the global state of UWB, this only indicates whether this app
+     * <p>This does not indicate the global state of UWB, this only indicates whether this app
      * (identified by {@link Context#getAttributionSource()}) has requested for UWB hardware to be
      * enabled or disabled.
-     * </p>
      *
      * @return true if enabled, false otherwise.
      * @throws IllegalStateException if the device does not support this feature
-     *
      * @see #isUwbHwIdleTurnOffEnabled()
      * @see #requestUwbHwEnable(boolean)
      */
-    @FlaggedApi("com.android.uwb.flags.hw_state")
+    @FlaggedApi(Flags.FLAG_HW_STATE)
     @RequiresPermission(permission.UWB_PRIVILEGED)
     public boolean isUwbHwEnableRequested() {
         try {
@@ -910,25 +895,20 @@ public final class UwbManager {
     }
 
     /**
-     * This client has requested for UWB hardware to be enabled or disabled.
-     * Only supported on devices which supports hw idle turn off (indicated by
-     * {@link #isUwbHwIdleTurnOffEnabled()})
+     * This client has requested for UWB hardware to be enabled or disabled. Only supported on
+     * devices which supports hw idle turn off (indicated by {@link #isUwbHwIdleTurnOffEnabled()})
      *
-     * <p>
-     * This does not indicate the global state of UWB, this only indicates whether this app
+     * <p>This does not indicate the global state of UWB, this only indicates whether this app
      * (identified by {@link Context#getAttributionSource()}) has requested for UWB hardware to be
-     * enabled or disabled.
-     * If UWB is enabled by the user and has at least 1 privileged client requesting UWB toggle on,
-     * then UWB hardware is enabled, else the UWB hardware is disabled.
-     * </p>
+     * enabled or disabled. If UWB is enabled by the user and has at least 1 privileged client
+     * requesting UWB toggle on, then UWB hardware is enabled, else the UWB hardware is disabled.
      *
      * @param enabled value representing intent to disable or enable UWB.
      * @throws IllegalStateException if the device does not support this feature
-     *
      * @see #isUwbHwIdleTurnOffEnabled()
      * @see #isUwbHwEnableRequested() ()
      */
-    @FlaggedApi("com.android.uwb.flags.hw_state")
+    @FlaggedApi(Flags.FLAG_HW_STATE)
     @RequiresPermission(permission.UWB_PRIVILEGED)
     public void requestUwbHwEnabled(boolean enabled) {
         try {
@@ -1018,9 +998,7 @@ public final class UwbManager {
      */
     public static final int REMOVE_SERVICE_PROFILE_ERROR_INTERNAL = 2;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {
             REMOVE_SERVICE_PROFILE_SUCCESS,
@@ -1136,9 +1114,7 @@ public final class UwbManager {
      */
     public static final int REMOVE_PROFILE_ADF_ERROR_INTERNAL = 2;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {
             REMOVE_PROFILE_ADF_SUCCESS,
@@ -1188,9 +1164,7 @@ public final class UwbManager {
      */
     public static final int SEND_VENDOR_UCI_ERROR_INVALID_GID = 4;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {
             SEND_VENDOR_UCI_SUCCESS,
@@ -1217,9 +1191,7 @@ public final class UwbManager {
      */
     public static final int MESSAGE_TYPE_TEST_2 = 5;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {
             MESSAGE_TYPE_COMMAND,
@@ -1332,9 +1304,7 @@ public final class UwbManager {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             prefix = {"ADDRESS_TYPE_"},
@@ -1391,6 +1361,22 @@ public final class UwbManager {
     @RequiresPermission(permission.UWB_PRIVILEGED)
     public void unregisterTimesyncCallback(@NonNull TimesyncCallback callback) {
         mTimesyncCallbackListener.unregister(callback);
+    }
+
+    /**
+     * Get the timesync configuration.
+     *
+     * @return {@link TimesyncConfig} object containing timesync configuration.
+     */
+    @FlaggedApi(com.android.ranging.flags.Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    @RequiresPermission(permission.UWB_PRIVILEGED)
+    @NonNull
+    public TimesyncConfig getTimesyncConfig() {
+        try {
+            return mUwbAdapter.getTimesyncConfig();
+        } catch (RemoteException e) {
+            throw e.rethrowFromSystemServer();
+        }
     }
 
     /**

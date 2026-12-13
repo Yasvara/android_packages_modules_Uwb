@@ -26,21 +26,18 @@ import static org.mockito.Mockito.when;
 
 import android.app.AlarmManager;
 import android.content.Context;
-import android.os.Handler;
-import android.os.HandlerThread;
 import android.ranging.RangingData;
 import android.ranging.RangingMeasurement;
 
 import androidx.test.filters.SmallTest;
 
-import com.android.modules.utils.HandlerExecutor;
+import com.android.server.ranging.DeviceConfigFacade;
 import com.android.server.ranging.RangingInjector;
 import com.android.server.ranging.RangingTechnology;
 import com.android.server.ranging.common.RangingUtils.InternalReason;
 import com.android.server.ranging.heuristic.RangeHeuristicEventFactory.RangeHeuristicEvent;
 import com.android.server.ranging.session.ConfigurationManager.TechnologyConfig;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -73,32 +70,30 @@ public class UwbMakeBeforeBreakEngineTest {
     private Context mContext;
     @Mock
     private AlarmManager mAlarmManager;
+    @Mock private DeviceConfigFacade mDeviceConfigFacade;
 
     private InOrder mListenerInOrder;
     private UwbMakeBeforeBreakEngine mEngine;
-    private HandlerThread mEngineThread;
 
     @Before
     public void setUp() {
         MockitoAnnotations.initMocks(this);
         mListenerInOrder = inOrder(mListener);
-        mEngineThread = new HandlerThread("TestEngine");
-        mEngineThread.start();
-        final Handler handler = new Handler(mEngineThread.getLooper());
 
         when(mUwbConfig.getTechnology()).thenReturn(RangingTechnology.UWB);
         when(mAltConfig.getTechnology()).thenReturn(ALT_TECH);
         when(mInjector.getContext()).thenReturn(mContext);
         when(mContext.getSystemService(AlarmManager.class)).thenReturn(mAlarmManager);
+        when(mInjector.getDeviceConfigFacade()).thenReturn(mDeviceConfigFacade);
+        when(mDeviceConfigFacade.getUwbEngineLowerSwapThresholdCm()).thenReturn(600);
+        when(mDeviceConfigFacade.getUwbEngineUpperSwapThresholdCm()).thenReturn(800);
+        when(mDeviceConfigFacade.getUwbEngineUwbStartTimeoutMs()).thenReturn(5000);
+        when(mDeviceConfigFacade.getUwbEngineAltStartTimeoutMs()).thenReturn(5000);
+        when(mDeviceConfigFacade.getUwbEngineUwbMinAllowedStreak()).thenReturn(-6);
+        when(mDeviceConfigFacade.getUwbEngineAltMinAllowedStreak()).thenReturn(-6);
 
         mEngine = new UwbMakeBeforeBreakEngine(
-                ALT_TECH, mListener, new HandlerExecutor(handler), mInjector);
-    }
-
-    @After
-    public void tearDown() throws Exception {
-        mEngineThread.quitSafely();
-        mEngineThread.join();
+                ALT_TECH, mListener, Runnable::run, mInjector);
     }
 
     @Test

@@ -17,6 +17,7 @@
 package android.ranging;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -24,7 +25,6 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import android.ranging.RangingManager.RangingTechnology;
 import android.ranging.ble.cs.BleCsRangingCapabilities;
-import android.ranging.ble.rssi.BleRssiRangingCapabilities;
 import android.ranging.uwb.UwbRangingCapabilities;
 import android.ranging.wifi.pd.WifiPdRangingCapabilities;
 import android.ranging.wifi.rtt.RttRangingCapabilities;
@@ -38,6 +38,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Represents the capabilities and availability of various ranging technologies.
@@ -51,9 +52,8 @@ public final class RangingCapabilities implements Parcelable {
 
     /**
      * Capabilities object for an individual ranging technology.
-     *
-     * @hide
      */
+    @Hide
     public interface TechnologyCapabilities {
         /** @return the technology that these capabilities are associated with. */
         @RangingManager.RangingTechnology
@@ -70,17 +70,12 @@ public final class RangingCapabilities implements Parcelable {
     private final BleCsRangingCapabilities mCsCapabilities;
 
     @Nullable
-    private final BleRssiRangingCapabilities mBleRssiCapabilities;
-
-    @Nullable
     private final RttStationRangingCapabilities mRttStationRangingCapabilities;
 
     @Nullable
     private final WifiPdRangingCapabilities mWifiPdRangingCapabilities;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @Target({ElementType.TYPE_USE})
     @IntDef({
@@ -133,8 +128,6 @@ public final class RangingCapabilities implements Parcelable {
                 RangingManager.WIFI_NAN_RTT);
         mCsCapabilities = (BleCsRangingCapabilities) builder.mCapabilities.get(
                 RangingManager.BLE_CS);
-        mBleRssiCapabilities = (BleRssiRangingCapabilities) builder.mCapabilities.get(
-                RangingManager.BLE_RSSI);
         mRttStationRangingCapabilities =
                 (RttStationRangingCapabilities) builder.mCapabilities.get(
                 RangingManager.WIFI_STA_RTT);
@@ -152,9 +145,6 @@ public final class RangingCapabilities implements Parcelable {
                 RttRangingCapabilities.class);
         mCsCapabilities = in.readParcelable(
                 BleCsRangingCapabilities.class.getClassLoader(), BleCsRangingCapabilities.class);
-        mBleRssiCapabilities = in.readParcelable(
-                BleRssiRangingCapabilities.class.getClassLoader(),
-                BleRssiRangingCapabilities.class);
         mRttStationRangingCapabilities = in.readParcelable(
                 RttStationRangingCapabilities.class.getClassLoader(),
                 RttStationRangingCapabilities.class);
@@ -201,6 +191,14 @@ public final class RangingCapabilities implements Parcelable {
     }
 
     /**
+     * Checks if a given ranging technology is enabled and available for use.
+     */
+    @Hide
+    public boolean isTechnologyEnabled(@RangingManager.RangingTechnology int technology) {
+        return mAvailabilities.getOrDefault(technology, NOT_SUPPORTED) == ENABLED;
+    }
+
+    /**
      * Gets the UWB ranging capabilities.
      *
      * @return a {@link UwbRangingCapabilities} object or {@code null} if not available.
@@ -231,22 +229,11 @@ public final class RangingCapabilities implements Parcelable {
     }
 
     /**
-     * Gets the BLE RSSI ranging capabilities.
-     * This method is for internal use only-- BLE RSSI has no non-trivial capabilities.
-     *
-     * @hide
-     */
-    @Nullable
-    public BleRssiRangingCapabilities getBleRssiCapabilities() {
-        return mBleRssiCapabilities;
-    }
-    /**
      * Gets the WiFi STA-RTT ranging capabilities.
      *
      * @return a {@link RttStationRangingCapabilities} object or {@code null} if not available.
-     * @hide
      */
-    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_25Q4)
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
     @Nullable
     public RttStationRangingCapabilities getRttStationRangingCapabilities() {
         return mRttStationRangingCapabilities;
@@ -273,7 +260,6 @@ public final class RangingCapabilities implements Parcelable {
         dest.writeParcelable(mUwbCapabilities, flags);
         dest.writeParcelable(mRttRangingCapabilities, flags);
         dest.writeParcelable(mCsCapabilities, flags);
-        dest.writeParcelable(mBleRssiCapabilities, flags);
         dest.writeParcelable(mRttStationRangingCapabilities, flags);
         dest.writeParcelable(mWifiPdRangingCapabilities, flags);
         dest.writeInt(mAvailabilities.size()); // Write map size
@@ -285,9 +271,8 @@ public final class RangingCapabilities implements Parcelable {
 
     /**
      * Builder for {@link RangingCapabilities}
-     *
-     * @hide
      */
+    @Hide
     public static class Builder {
         private final HashMap<Integer, TechnologyCapabilities> mCapabilities = new HashMap<>();
         private final HashMap<Integer, Integer> mAvailabilities = new HashMap<>();
@@ -318,12 +303,39 @@ public final class RangingCapabilities implements Parcelable {
                 + mRttRangingCapabilities
                 + ", mCsCapabilities="
                 + mCsCapabilities
-                + ", mBleRssiCapabilities="
-                + mBleRssiCapabilities
+                + ", mRttStationRangingCapabilities="
+                + mRttStationRangingCapabilities
                 + ", mWifiPdRangingCapabilities="
                 + mWifiPdRangingCapabilities
                 + ", mAvailabilities="
                 + mAvailabilities
                 + " }";
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof RangingCapabilities that)) return false;
+        return Objects.equals(mUwbCapabilities, that.mUwbCapabilities)
+                && Objects.equals(
+                        mRttRangingCapabilities, that.mRttRangingCapabilities)
+                && Objects.equals(mCsCapabilities, that.mCsCapabilities)
+                && Objects.equals(
+                        mRttStationRangingCapabilities,
+                        that.mRttStationRangingCapabilities)
+                && Objects.equals(
+                        mWifiPdRangingCapabilities, that.mWifiPdRangingCapabilities)
+                && Objects.equals(mAvailabilities, that.mAvailabilities);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(
+                mUwbCapabilities,
+                mRttRangingCapabilities,
+                mCsCapabilities,
+                mRttStationRangingCapabilities,
+                mWifiPdRangingCapabilities,
+                mAvailabilities);
     }
 }

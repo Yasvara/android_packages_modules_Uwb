@@ -16,6 +16,8 @@
 
 package com.android.server.uwb.timesync;
 
+import static android.uwb.AdapterState.STATE_DISABLED;
+import static android.uwb.AdapterState.STATE_ENABLED_HW_IDLE;
 import static android.uwb.UwbManager.MESSAGE_TYPE_COMMAND;
 
 import static com.android.server.uwb.util.DataTypeConversionUtil.bluetoothAddressToBytes;
@@ -40,6 +42,7 @@ import android.uwb.timesync.TimesyncEvent;
 
 import androidx.annotation.VisibleForTesting;
 
+import com.android.server.uwb.DeviceConfigFacade;
 import com.android.server.uwb.UwbContext;
 import com.android.server.uwb.UwbInjector;
 import com.android.server.uwb.data.UwbUciConstants;
@@ -93,6 +96,7 @@ public class UwbTimesyncManager {
     // force it lower to tests aren't so slow.
     private static long sTimeout = 5;
     private static TimeUnit sTimeoutUnit = TimeUnit.SECONDS;
+    private static final int MAX_TIMESYNC_UNCERTAINTY = 255;
 
     // Encode the uncertainty as per Table 19-43 of the Digital Key Technical
     // Specification Release 3.
@@ -169,14 +173,17 @@ public class UwbTimesyncManager {
             private long mUwbTimestamp;
             private int mDeviceTimeUncertainty;
             private int mMaxClockSkewPpm;
+            private int mStatus;
 
             private BleTimestamp(
                     long uwbTimestamp,
                     int deviceTimeUncertainty,
-                    int maxClockSkewPpm) {
+                    int maxClockSkewPpm,
+                    int status) {
                 mUwbTimestamp = uwbTimestamp;
                 mDeviceTimeUncertainty = deviceTimeUncertainty;
                 mMaxClockSkewPpm = maxClockSkewPpm;
+                mStatus = status;
             }
 
             public long getUwbTimestamp() {
@@ -190,31 +197,59 @@ public class UwbTimesyncManager {
             public int getMaxClockSkewPpm() {
                 return mMaxClockSkewPpm;
             }
+
+            public int getStatus() {
+                return mStatus;
+            }
         }
 
         private BleTimestamp timestampFromHal(Timestamp timestamp) {
-            if (timestamp.systemTimeUs == timestamp.bluetoothTimeUs) {
-                Log.i(TAG, "Using combo chip systemtime==uwbstime");
-                // If the device has combo chip, use system time as uwb time is in the same domain.
+            DeviceConfigFacade configFacade = mUwbInjector.getDeviceConfigFacade();
+            if (mUwbInjector.getUwbServiceCore().getAdapterState() == STATE_DISABLED
+                    || mUwbInjector.getUwbServiceCore().getAdapterState()
+                    == STATE_ENABLED_HW_IDLE) {
+                Log.e(TAG, "UWB state disabled, timesync values will be invalid");
                 return new BleTimestamp(
-                        timestamp.systemTimeUs,
-                        mUwbInjector.getDeviceConfigFacade().getTimesyncUncertainty(),
-                        mUwbInjector.getDeviceConfigFacade().getTimesyncClockSkewPpm()
+                        0,
+                        MAX_TIMESYNC_UNCERTAINTY,
+                        configFacade.getTimesyncClockSkewPpm(),
+                        TimesyncEvent.STATUS_UWB_DISABLED
                 );
-            } else if (mUwbInjector.getDeviceConfigFacade().isAndroidSpecificTimesyncSupported()) {
-                // If Android proprietary timesync calculation is supported
-                Log.i(TAG, "Android specific timesync calculation");
-                return androidUwbTimestamp(timestamp);
-            } else if (mUwbInjector.getUwbServiceCore().getCachedSpecificationParams(
-                            mUwbInjector.getMultichipData().getDefaultChipId())
-                    .getFiraSpecificationParams().getUciVersionSupported() >= 2) {
-                // Fira based uci query uwbs timestamp
-                Log.i(TAG, "Fira 2.0 UCI query uwbs timestamp based timesync");
-                return uciUwbTimestamp(timestamp);
-            } else {
-                // All other scenarios
-                Log.i(TAG, "Default timesync calculation");
-                return defaultTimestamp(timestamp);
+            }
+            try {
+                if (timestamp.systemTimeUs == timestamp.bluetoothTimeUs) {
+                    Log.i(TAG, "Using combo chip systemtime==uwbstime");
+                    // If the device has combo chip, use system time as uwb time is in the same
+                    // domain.
+                    return new BleTimestamp(
+                            timestamp.systemTimeUs,
+                            configFacade.getTimesyncUncertainty(),
+                            configFacade.getTimesyncClockSkewPpm(),
+                            TimesyncEvent.STATUS_SUCCESS
+                    );
+                } else if (configFacade.isAndroidSpecificTimesyncSupported()) {
+                    // If Android proprietary timesync calculation is supported
+                    Log.i(TAG, "Android specific timesync calculation");
+                    return androidUwbTimestamp(timestamp);
+                } else if (mUwbInjector.getUwbServiceCore().getCachedSpecificationParams(
+                                mUwbInjector.getMultichipData().getDefaultChipId())
+                        .getFiraSpecificationParams().getUciVersionSupported() >= 2) {
+                    // Fira based uci query uwbs timestamp
+                    Log.i(TAG, "Fira 2.0 UCI query uwbs timestamp based timesync");
+                    return uciUwbTimestamp(timestamp);
+                } else {
+                    // All other scenarios
+                    Log.i(TAG, "Default timesync calculation");
+                    return defaultTimestamp(timestamp);
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to calculate timestamp from HAL", e);
+                return new BleTimestamp(
+                        0,
+                        MAX_TIMESYNC_UNCERTAINTY,
+                        configFacade.getTimesyncClockSkewPpm(),
+                        TimesyncEvent.STATUS_INTERNAL_ERROR
+                );
             }
         }
 
@@ -338,7 +373,8 @@ public class UwbTimesyncManager {
                     timestamp.systemTimeUs + uwbsTimeOffsetUs,
                     Math.max(encodeTimeUncertainty(uwbsConversionUncertaintyUs),
                             mUwbInjector.getDeviceConfigFacade().getTimesyncUncertainty()),
-                    mUwbInjector.getDeviceConfigFacade().getTimesyncClockSkewPpm());
+                    mUwbInjector.getDeviceConfigFacade().getTimesyncClockSkewPpm(),
+                    TimesyncEvent.STATUS_SUCCESS);
         }
 
         private BleTimestamp uciUwbTimestamp(Timestamp timestamp) {
@@ -382,7 +418,8 @@ public class UwbTimesyncManager {
                     timestamp.systemTimeUs + bestTimeOffsetUs,
                     Math.max(encodeTimeUncertainty((int) uncertaintyUs),
                             mUwbInjector.getDeviceConfigFacade().getTimesyncUncertainty()),
-                    mUwbInjector.getDeviceConfigFacade().getTimesyncClockSkewPpm()
+                    mUwbInjector.getDeviceConfigFacade().getTimesyncClockSkewPpm(),
+                    TimesyncEvent.STATUS_SUCCESS
             );
         }
 
@@ -395,7 +432,8 @@ public class UwbTimesyncManager {
                             + mUwbInjector.getDeviceConfigFacade().getTimesyncDeviceOffset(),
                     Math.max(encodeTimeUncertainty((int) uncertaintyUs),
                             mUwbInjector.getDeviceConfigFacade().getTimesyncUncertainty()),
-                    mUwbInjector.getDeviceConfigFacade().getTimesyncClockSkewPpm()
+                    mUwbInjector.getDeviceConfigFacade().getTimesyncClockSkewPpm(),
+                    TimesyncEvent.STATUS_SUCCESS
             );
         }
 
@@ -456,7 +494,10 @@ public class UwbTimesyncManager {
                     mBleTimestamp.mMaxClockSkewPpm));
             BluetoothAddress bluetoothAddress = new BluetoothAddress(
                     bytesToStringBluetoothAddress(address), addressType);
-            //TODO check injector for on delivery check
+            boolean isClockSkewAvailable =
+                    mBleTimestamp.getStatus()
+                            == TimesyncEvent.STATUS_SUCCESS && mUwbInjector.getDeviceConfigFacade()
+                            .isClockSkewMeasurementAvailable();
             if (sAddressCallbackMap.containsKey(bluetoothAddress.getAddress())) {
                 sAddressCallbackMap.get(bluetoothAddress.getAddress()).mCallbackListener
                         .onTimesyncEvent(
@@ -470,6 +511,8 @@ public class UwbTimesyncManager {
                                                 mBleTimestamp.getDeviceTimeUncertainty()),
                                         mBleTimestamp.getMaxClockSkewPpm(),
                                         eventCounter)
+                                        .setEventStatus(mBleTimestamp.getStatus())
+                                        .setClockSkewMeasurementAvailable(isClockSkewAvailable)
                                         .build());
             }
         }
@@ -565,8 +608,8 @@ public class UwbTimesyncManager {
         Log.i(TAG, "Unregistering for  timesync events address xx:xx:xx:xx:"
                 + bluetoothAddress.getAddress().substring(12));
         if (sAddressCallbackMap.containsKey(bluetoothAddress.getAddress())
-                && sAddressCallbackMap.get(
-                bluetoothAddress.getAddress()).mCallbackListener == callback) {
+                && sAddressCallbackMap.get(bluetoothAddress.getAddress())
+                .mCallbackListener.asBinder() == callback.asBinder()) {
             Log.i(TAG, "Unregistering for  timesync events xx:xx:xx:xx:"
                     + bluetoothAddress.getAddress().substring(12));
             mBtCccHal.unregisterLmpEvents(

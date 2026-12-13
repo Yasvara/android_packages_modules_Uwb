@@ -17,13 +17,16 @@
 package android.ranging.wifi.rtt;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
+import android.annotation.SystemApi;
 import android.net.wifi.WifiAnnotations;
 import android.os.Parcel;
 import android.os.Parcelable;
 
 import com.android.ranging.flags.Flags;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -148,33 +151,38 @@ public final class WifiRttSpecificData implements Parcelable {
     }
 
     /**
-     * Gets the minimum time between measurements in microseconds for IEEE 802.11az non-trigger
+     * Gets the minimum duration between measurements for IEEE 802.11az non-trigger
      * based ranging.
      *
-     * @return the minimum time between measurements in microseconds
-     * @hide
+     * @return the minimum duration between measurements
      */
-    public long getNtbMinMeasurementTimeMicros() {
-        return mNtbMinMeasurementTime;
+    @NonNull
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    @SystemApi
+    public Duration getNtbMinMeasurementDuration() {
+        return Duration.ofNanos(mNtbMinMeasurementTime * 1000);
     }
 
     /**
-     * Gets the maximum time between measurements in microseconds for IEEE 802.11az non-trigger
+     * Gets the maximum duration between measurements for IEEE 802.11az non-trigger
      * based ranging.
      *
-     * @return the maximum time between measurements in microseconds
-     * @hide
+     * @return the maximum duration between measurements
      */
-    public long getNtbMaxMeasurementTimeMicros() {
-        return mNtbMaxMeasurementTime;
+    @NonNull
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    @SystemApi
+    public Duration getNtbMaxMeasurementDuration() {
+        return Duration.ofNanos(mNtbMaxMeasurementTime * 1000);
     }
 
     /**
      * Gets the LTF repetitions that the initiator station used in the preamble for IEEE 802.11az.
      *
      * @return the LTF repetition count
-     * @hide
      */
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    @SystemApi
     public int getI2rTxLtfRepetitions() {
         return mI2rTxLtfRepetitions;
     }
@@ -183,30 +191,33 @@ public final class WifiRttSpecificData implements Parcelable {
      * Gets the LTF repetitions that the responder station used in the preamble for IEEE 802.11az.
      *
      * @return the LTF repetition count
-     * @hide
      */
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    @SystemApi
     public int getR2iTxLtfRepetitions() {
         return mR2iTxLtfRepetitions;
     }
 
     /**
-     * Gets the number of transmit spatial streams that the initiator station used for the
-     * ranging result for IEEE 802.11az.
+     * Gets the number of transmit spatial streams that the initiator station used for the ranging
+     * result for IEEE 802.11az.
      *
      * @return the number of transmit spatial streams
-     * @hide
      */
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    @SystemApi
     public int getNumTxSpatialStreams() {
         return mNumTxSpatialStreams;
     }
 
     /**
-     * Gets the number of receive spatial streams that the initiator station used for the
-     * ranging result for IEEE 802.11az.
+     * Gets the number of receive spatial streams that the initiator station used for the ranging
+     * result for IEEE 802.11az.
      *
      * @return the number of receive spatial streams
-     * @hide
      */
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    @SystemApi
     public int getNumRxSpatialStreams() {
         return mNumRxSpatialStreams;
     }
@@ -263,9 +274,8 @@ public final class WifiRttSpecificData implements Parcelable {
 
     /**
      * Builder class for creating instances of {@link WifiRttSpecificData}.
-     *
-     * @hide
      */
+    @Hide
     public static final class Builder {
         private int mNumAttemptedMeasurements = Integer.MIN_VALUE;
         private int mNumSuccessfulMeasurements = Integer.MIN_VALUE;

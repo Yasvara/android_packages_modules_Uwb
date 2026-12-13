@@ -152,9 +152,6 @@ public final class BleRssiRangingParams implements Parcelable {
         }
     }
 
-    /**
-     * @hide
-     */
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
@@ -163,9 +160,6 @@ public final class BleRssiRangingParams implements Parcelable {
                 mPeerBluetoothAddress, that.mPeerBluetoothAddress);
     }
 
-    /**
-     * @hide
-     */
     @Override
     public int hashCode() {
         return Objects.hash(mPeerBluetoothAddress, mRangingUpdateRate);

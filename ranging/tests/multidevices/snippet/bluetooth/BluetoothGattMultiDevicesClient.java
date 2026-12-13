@@ -53,7 +53,7 @@ public final class BluetoothGattMultiDevicesClient {
     private CountDownLatch mServicesDiscovered = null;
     private Integer mWaitForConnectionState = null;
 
-    private static final int CALLBACK_TIMEOUT_SEC = 5;
+    private static final int CALLBACK_TIMEOUT_SEC = 10;
 
     private BluetoothDevice mServer;
 
@@ -186,24 +186,22 @@ public final class BluetoothGattMultiDevicesClient {
     }
 
     public boolean disconnect(String uuid) {
-        if (!containsService(uuid)) {
-            Log.e(TAG, "Connected server does not contain the service with UUID: " + uuid);
-            return false;
+        if (mBluetoothGatt == null) {
+            return true;
         }
-        // Connect to the peer
-        mConnectionBlocker = new CountDownLatch(1);
-        mWaitForConnectionState = BluetoothProfile.STATE_DISCONNECTED;
-        mBluetoothGatt.disconnect();
-        boolean timeout = false;
         try {
-            timeout = !mConnectionBlocker.await(CALLBACK_TIMEOUT_SEC, SECONDS);
-        } catch (InterruptedException e) {
-            Log.e(TAG, "", e);
-            timeout = true;
-        }
-        if (timeout) {
-            Log.e(TAG, "Did not disconnect from server");
-            return false;
+            mConnectionBlocker = new CountDownLatch(1);
+            mWaitForConnectionState = BluetoothProfile.STATE_DISCONNECTED;
+            mBluetoothGatt.disconnect();
+            try {
+                mConnectionBlocker.await(CALLBACK_TIMEOUT_SEC, SECONDS);
+            } catch (InterruptedException e) {
+                Log.e(TAG, "Interrupted waiting for disconnect", e);
+            }
+        } finally {
+            mBluetoothGatt.close();
+            mBluetoothGatt = null;
+            mServer = null;
         }
         return true;
     }
@@ -225,14 +223,22 @@ public final class BluetoothGattMultiDevicesClient {
             Log.e(TAG, "createBondOob: Device not already connected");
             return null;
         }
-        // Bond with the peer (this will block until the bond is complete)
+        if (mServer.getBondState() == BluetoothDevice.BOND_BONDED) {
+            Log.i(TAG, "Device is already bonded!");
+            return mServer;
+        }
+
         CountDownLatch bondingBlocker = new CountDownLatch(1);
         IntentFilter bondIntentFilter = new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
         BroadcastReceiver bondBroadcastReceiver =
                 new Utils.BondStateBroadcastReceiverImpl(BOND_BONDED, mServer, bondingBlocker);
         mContext.registerReceiver(bondBroadcastReceiver, bondIntentFilter);
         if (!mServer.createBondOutOfBand(TRANSPORT_LE, oobData, null)) {
-            Log.e(TAG, "createBondOob: Failed to trigger bonding");
+            Log.e(
+                    TAG,
+                    "createBondOob: Failed to trigger bonding (createBondOutOfBand returned"
+                            + " false)");
+            mContext.unregisterReceiver(bondBroadcastReceiver);
             return null;
         }
         boolean timeout = false;
@@ -250,4 +256,15 @@ public final class BluetoothGattMultiDevicesClient {
         return mServer;
     }
 
+    public boolean isConnected() {
+        if (mServer == null || mBluetoothGatt == null) {
+            return false;
+        }
+        BluetoothManager manager = mContext.getSystemService(BluetoothManager.class);
+        if (manager == null) {
+            return false;
+        }
+        int state = manager.getConnectionState(mServer, BluetoothProfile.GATT);
+        return state == BluetoothProfile.STATE_CONNECTED;
+    }
 }

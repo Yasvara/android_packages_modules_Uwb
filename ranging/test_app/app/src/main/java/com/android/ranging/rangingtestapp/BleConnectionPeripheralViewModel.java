@@ -22,6 +22,7 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattServer;
 import android.bluetooth.BluetoothGattServerCallback;
 import android.bluetooth.BluetoothGattService;
@@ -64,6 +65,7 @@ public class BleConnectionPeripheralViewModel extends AndroidViewModel implement
     private final MutableLiveData<List<String>> mConnectedDeviceAddresses = new MutableLiveData<>();
     private String mTargetBtAddress = "";
     private int mPsm = -1;
+    private android.bluetooth.BluetoothServerSocket mServerSocket = null;
 
     public static class Factory implements ViewModelProvider.Factory {
         private Application mApplication;
@@ -122,6 +124,11 @@ public class BleConnectionPeripheralViewModel extends AndroidViewModel implement
             mTargetBtAddress = "";
             mTargetDevice.postValue(null);
         }
+    }
+
+    @Nullable
+    public android.bluetooth.BluetoothServerSocket getServerSocket() {
+        return mServerSocket;
     }
 
     @Override
@@ -184,6 +191,13 @@ public class BleConnectionPeripheralViewModel extends AndroidViewModel implement
         if (mIsAdvertising.getValue()) {
             return;
         }
+        try {
+            mServerSocket = mBluetoothAdapter.listenUsingInsecureL2capChannel();
+            mPsm = mServerSocket.getPsm();
+            printLog("[DEBUG-L2CAP] Opened permanent L2CAP ServerSocket. Bound PSM: " + mPsm);
+        } catch (java.io.IOException e) {
+            printLog("[DEBUG-L2CAP] Failed to open permanent L2CAP ServerSocket: " + e);
+        }
         BluetoothLeAdvertiser advertiser = mBluetoothAdapter.getBluetoothLeAdvertiser();
         AdvertisingSetParameters parameters =
                 new AdvertisingSetParameters.Builder()
@@ -201,16 +215,23 @@ public class BleConnectionPeripheralViewModel extends AndroidViewModel implement
                         super.onConnectionStateChange(device, status, newState);
                         if (newState == BluetoothProfile.STATE_CONNECTED) {
                             printLog("Device connected: " + device.getName());
-                            if (mTargetBtAddress.equals(device.getAddress())) {
-                                mTargetDevice.postValue(device);
-                            }
+                            mTargetBtAddress = device.getAddress();
+                            mTargetDevice.postValue(device);
                             mConnectedDevices.add(device);
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                             printLog("Device disconnected: " + device.getName());
-                            if (mTargetBtAddress.equals(device.getAddress())) {
-                                mTargetDevice.postValue(null);
-                            }
                             mConnectedDevices.remove(device);
+                            if (mTargetBtAddress.equals(device.getAddress())) {
+                                if (mConnectedDevices.isEmpty()) {
+                                    mTargetBtAddress = "";
+                                    mTargetDevice.postValue(null);
+                                } else {
+                                    BluetoothDevice nextDevice =
+                                            mConnectedDevices.iterator().next();
+                                    mTargetBtAddress = nextDevice.getAddress();
+                                    mTargetDevice.postValue(nextDevice);
+                                }
+                            }
                         }
                         updateConnectedDevices();
                     }
@@ -222,21 +243,59 @@ public class BleConnectionPeripheralViewModel extends AndroidViewModel implement
                         } else {
                             printLog("Service add failed: " + status);
                         }
-
                     }
 
                     @Override
                     public void onCharacteristicReadRequest(
-                            BluetoothDevice device, int requestId, int offset,
+                            BluetoothDevice device,
+                            int requestId,
+                            int offset,
                             BluetoothGattCharacteristic characteristic) {
-                        printLog("Characteristics read request: " + characteristic + " from "
-                                + device);
+                        printLog(
+                                "Characteristics read request: "
+                                        + characteristic
+                                        + " from "
+                                        + device);
                         if (characteristic.getUuid().equals(Constants.OOB_PSM_CHARACTERISTICS)) {
                             printLog("Sending PSM value: " + mPsm);
-                            boolean sendStatus = mBluetoothGattServer.sendResponse(
-                                    device, requestId, BluetoothGatt.GATT_SUCCESS, offset,
-                                    ByteBuffer.allocate(4).putInt(mPsm).array());
+                            boolean sendStatus =
+                                    mBluetoothGattServer.sendResponse(
+                                            device,
+                                            requestId,
+                                            BluetoothGatt.GATT_SUCCESS,
+                                            offset,
+                                            ByteBuffer.allocate(4).putInt(mPsm).array());
                             if (!sendStatus) printLog("Failed to send characteristics value");
+                        }
+                    }
+
+                    @Override
+                    public void onDescriptorWriteRequest(
+                            BluetoothDevice device,
+                            int requestId,
+                            BluetoothGattDescriptor descriptor,
+                            boolean preparedWrite,
+                            boolean responseNeeded,
+                            int offset,
+                            byte[] value) {
+                        printLog(
+                                "Descriptor write request for "
+                                        + descriptor.getUuid()
+                                        + " from "
+                                        + device);
+                        if (responseNeeded) {
+                            mBluetoothGattServer.sendResponse(
+                                    device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
+                        }
+                        if (descriptor.getUuid().equals(BleConnection.CCCD_UUID)) {
+                            if (value != null && value.length > 0 && value[0] == 0x01) {
+                                printLog(
+                                        "Client subscribed to notifications! Pushing initial PSM: "
+                                                + mPsm);
+                                mTargetDevice.postValue(device);
+                                new android.os.Handler(android.os.Looper.getMainLooper())
+                                        .post(() -> notifyPsm(mPsm));
+                            }
                         }
                     }
                 };
@@ -247,13 +306,19 @@ public class BleConnectionPeripheralViewModel extends AndroidViewModel implement
         BluetoothGattService bluetoothGattService =
                 new BluetoothGattService(
                         Constants.OOB_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
-        boolean success = bluetoothGattService.addCharacteristic(
+        BluetoothGattCharacteristic psmCharacteristic =
                 new BluetoothGattCharacteristic(
                         Constants.OOB_PSM_CHARACTERISTICS,
                         BluetoothGattCharacteristic.PROPERTY_READ
                                 | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-                        BluetoothGattCharacteristic.PERMISSION_READ));
-        if (!success) printLog("Failed to add PSM characteristc");
+                        BluetoothGattCharacteristic.PERMISSION_READ);
+        psmCharacteristic.addDescriptor(
+                new BluetoothGattDescriptor(
+                        BleConnection.CCCD_UUID,
+                        BluetoothGattDescriptor.PERMISSION_READ
+                                | BluetoothGattDescriptor.PERMISSION_WRITE));
+        boolean success = bluetoothGattService.addCharacteristic(psmCharacteristic);
+        if (!success) printLog("Failed to add PSM characteristic");
         mBluetoothGattServer.addService(bluetoothGattService);
         AdvertiseData advertiseData =
                 new AdvertiseData.Builder()

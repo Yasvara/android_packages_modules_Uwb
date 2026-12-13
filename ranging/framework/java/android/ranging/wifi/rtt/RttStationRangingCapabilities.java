@@ -17,20 +17,18 @@
 package android.ranging.wifi.rtt;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.ranging.RangingCapabilities.TechnologyCapabilities;
 import android.ranging.RangingManager;
+import java.util.Objects;
 
 import com.android.ranging.flags.Flags;
 
-/**
- * Represents the capabilities of the WiFi 802.11MC Round Trip Time (STA-AP ranging)
- * ranging.
- * @hide
- */
-@FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_25Q4)
+/** Represents the capabilities of the WiFi 802.11MC Round Trip Time (STA-AP ranging) ranging. */
+@FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
 public final class RttStationRangingCapabilities implements Parcelable, TechnologyCapabilities {
     private final int mNumSupportedBands;
     private final int mSupportedSecurity;
@@ -70,33 +68,26 @@ public final class RttStationRangingCapabilities implements Parcelable, Technolo
                 }
             };
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public @RangingManager.RangingTechnology int getTechnology() {
         return RangingManager.WIFI_STA_RTT;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public int getNumSupportedBands() {
         return mNumSupportedBands;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public int getSupportedSecurity() {
         return mSupportedSecurity;
     }
 
     /**
      * Builder for {@link RttStationRangingCapabilities}
-     *
-     * @hide
      */
+    @Hide
     public static class Builder {
         private int mNumSupportedBands = 2;
         private int mSupportedSecurity = 0;
@@ -130,9 +121,21 @@ public final class RttStationRangingCapabilities implements Parcelable, Technolo
         return "RttStationRangingCapabilities{ "
                 + "mNumSupportedBands="
                 + mNumSupportedBands
-                + "mSupportedSecurity="
+                + ", mSupportedSecurity="
                 + mSupportedSecurity
                 + " }";
     }
 
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof RttStationRangingCapabilities that)) return false;
+        return mNumSupportedBands == that.mNumSupportedBands
+                && mSupportedSecurity == that.mSupportedSecurity;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(mNumSupportedBands, mSupportedSecurity);
+    }
 }

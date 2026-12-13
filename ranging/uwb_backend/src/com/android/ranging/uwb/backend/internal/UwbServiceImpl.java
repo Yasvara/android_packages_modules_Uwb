@@ -80,6 +80,34 @@ public class UwbServiceImpl {
 
     public static final UwbFeatureFlags FEATURE_FLAGS = new UwbFeatureFlags.Builder().build();
 
+    /** @return true if 4abNbMms specification info is reported by UwbManager */
+    public static boolean isUwb4abSupported(Context context) {
+        if (!context.getPackageManager().hasSystemFeature(FEATURE_UWB)) {
+            return false;
+        }
+        UwbManager uwbManager = context.getSystemService(UwbManager.class);
+        if (uwbManager == null) {
+            return false;
+        }
+        try {
+            PersistableBundle bundle = uwbManager.getSpecificationInfo();
+            if (bundle.isEmpty()) {
+                return false;
+            }
+            if (bundle.keySet().contains(FIRA_SPECIFICATION_BUNDLE_KEY)) {
+                bundle = bundle.getPersistableBundle(FIRA_SPECIFICATION_BUNDLE_KEY);
+            }
+            if (bundle != null) {
+                FiraSpecificationParams specificationParams =
+                        FiraSpecificationParams.fromBundle(bundle);
+                return specificationParams.is4abNbMmsSupported();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to check 4ab specification info", e);
+        }
+        return false;
+    }
+
     /** A serial thread used to handle session callback */
     private final ExecutorService mSerialExecutor = Executors.newSingleThreadExecutor();
 
@@ -200,7 +228,9 @@ public class UwbServiceImpl {
                     /* hasBackgroundRangingSupport */ false,
                     "00",
                     false,
-                    DEFAULT_SUPPORTED_ANTENNA_MODES);
+                    DEFAULT_SUPPORTED_ANTENNA_MODES,
+                    false,
+                    /* uwb4abCapabilities= */ null);
         }
 
         if (bundle.keySet().contains(FIRA_SPECIFICATION_BUNDLE_KEY)) {
@@ -293,6 +323,15 @@ public class UwbServiceImpl {
                 specificationParams.hasBackgroundRangingSupport(),
                 specificationParams.getCountryCode(),
                 dlTdoaSupported,
-                supportedAntennaModes);
+                supportedAntennaModes,
+                specificationParams.isDlTdoaRangingIndexesUpdateSupported(),
+                specificationParams.is4abNbMmsSupported()
+                        ? new Uwb4abCapabilities.Builder()
+                                .setSupportedRangingModes(
+                                        specificationParams.getSupported4abNbMmsRangingModes())
+                                .setSupportedPhyParameterSets(
+                                        specificationParams.getSupported4abNbMmsPhyParameterSets())
+                                .build()
+                        : null);
     }
 }

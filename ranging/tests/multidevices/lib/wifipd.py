@@ -33,7 +33,7 @@ class WifiPdRangingParams:
   """Class for Wifi PD ranging parameters."""
 
   peer_address: str
-  ranging_update_rate: RangingUpdateRate = RangingUpdateRate.AUTOMATIC
+  ranging_update_rate: RangingUpdateRate = RangingUpdateRate.INFREQUENT
   discovery_channel_frequency_mhz: int = 2437
   pasn_mode: PasnMode = PasnMode.UNAUTHENTICATED
   device_ik: bytes | None = None
@@ -42,12 +42,15 @@ class WifiPdRangingParams:
   is_responder_80211az_ntb_supported: bool = True
   channel_width: ChannelWidth = ChannelWidth.MHZ_20
 
-def get_best_wifi_pd_params(initiator_caps, responder_caps, responder_mac_address):
+def get_best_wifi_pd_params(initiator_caps, responder_caps, responder_mac_address, auth_mode=PasnMode.UNAUTHENTICATED):
     """Pick best parameters based on capabilities."""
     common_pasn_modes = set(initiator_caps['supported_pasn_modes']) & set(
         responder_caps['supported_pasn_modes']
     )
-    pasn_mode = PasnMode.UNAUTHENTICATED
+    if (auth_mode in common_pasn_modes):
+        pasn_mode = auth_mode
+    else:
+        pasn_mode = PasnMode.UNAUTHENTICATED
 
     preamble_type = min(
         initiator_caps['max_preamble'], responder_caps['max_preamble']

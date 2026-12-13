@@ -28,7 +28,9 @@ import android.ranging.RangingManager;
 import android.ranging.RangingPreference;
 import android.ranging.SessionConfig;
 import android.ranging.raw.RawRangingDevice;
+import android.ranging.location.LocationRangingParams;
 import android.ranging.uwb.DlTdoaRangingParams;
+import android.ranging.uwb.Uwb4abRangingParams;
 import android.ranging.uwb.UwbAddress;
 import android.ranging.uwb.UwbRangingParams;
 import android.util.Range;
@@ -43,8 +45,10 @@ import com.android.server.ranging.RangingTechnology;
 import com.android.server.ranging.blerssi.BleRssiConfig;
 import com.android.server.ranging.cs.CsConfig;
 import com.android.server.ranging.rtt.RttConfig;
+import com.android.server.ranging.location.LocationConfig;
 import com.android.server.ranging.session.ConfigurationManager.TechnologyConfig;
 import com.android.server.ranging.uwb.DlTdoaConfig;
+import com.android.server.ranging.uwb.Uwb4abParameters;
 import com.android.server.ranging.uwb.UwbConfig;
 import com.android.server.ranging.wifipd.WifiPdConfig;
 
@@ -92,6 +96,7 @@ public class ConfigurationUtils {
 
         configs.addAll(extractUnicastTechnologies(deviceConfigs, sessionConfig, role));
         configs.addAll(extractMulticastTechnologies(deviceConfigs, sessionConfig, role));
+        configs.addAll(extractLocationTechnologies(deviceConfigs, sessionConfig, role));
         return ImmutableSet.copyOf(configs);
     }
 
@@ -107,11 +112,19 @@ public class ConfigurationUtils {
         // Create a config for each unique params. When multiple peers share the same params, this
         // config will specify a multicast session containing all of them.
         for (PeerIgnoringParamsHasher<UwbRangingParams> key : uwbPeersByParams.keySet()) {
-            configs.add(new UwbConfig.Builder(key.mParams)
+            UwbConfig.Builder builder = new UwbConfig.Builder(key.mParams)
                     .setDeviceRole(role)
                     .setPeerAddresses(ImmutableBiMap.copyOf(uwbPeersByParams.get(key)))
-                    .setSessionConfig(sessionConfig)
-                    .build());
+                    .setSessionConfig(sessionConfig);
+            if (key.mParams.getUwb4abRangingParams() != null) {
+                Uwb4abRangingParams params = key.mParams.getUwb4abRangingParams();
+                builder.set4abParameters(new Uwb4abParameters.Builder()
+                        .setNbChannel(params.getNbChannel())
+                        .setRangingMode(params.getRangingMode())
+                        .setPhyParameterSet(params.getPhyParameterSet())
+                        .build());
+            }
+            configs.add(builder.build());
         }
 
         return configs;
@@ -277,4 +290,73 @@ public class ConfigurationUtils {
             return false;
         }
     }
+
+    private static @NonNull Set<TechnologyConfig> extractLocationTechnologies(
+            @NonNull Collection<RawRangingDevice> peerParams,
+            @NonNull SessionConfig sessionConfig, @RangingPreference.DeviceRole int role
+    ) {
+        Set<TechnologyConfig> configs = new HashSet<>();
+        if (!Flags.rangingLocationEnabled()) {
+            return configs;
+        }
+
+        Map<LocationParamsKey, Set<RangingDevice>> locationPeersByParams = new HashMap<>();
+
+        for (RawRangingDevice peer : peerParams) {
+            if (peer.getRangingDevice() == null || peer.getLocationRangingParams() == null) {
+                continue;
+            }
+            LocationRangingParams params = peer.getLocationRangingParams();
+            LocationParamsKey key = new LocationParamsKey(
+                    params.getUpdateInterval(), params.getLocationQuality());
+            locationPeersByParams.computeIfAbsent(key, k -> new HashSet<>())
+                    .add(peer.getRangingDevice());
+        }
+
+        for (Map.Entry<LocationParamsKey, Set<RangingDevice>> entry :
+                locationPeersByParams.entrySet()) {
+            int quality = android.location.LocationRequest.QUALITY_BALANCED_POWER_ACCURACY;
+            if (entry.getKey().mLocationQuality
+                    == LocationRangingParams.LOCATION_QUALITY_HIGH_ACCURACY) {
+                quality = android.location.LocationRequest.QUALITY_HIGH_ACCURACY;
+            } else if (entry.getKey().mLocationQuality
+                    == LocationRangingParams.LOCATION_QUALITY_LOW_POWER) {
+                quality = android.location.LocationRequest.QUALITY_LOW_POWER;
+            }
+            configs.add(new LocationConfig(
+                    entry.getKey().mUpdateInterval,
+                    entry.getKey().mUpdateInterval,
+                    quality,
+                    entry.getValue(),
+                    role
+            ));
+        }
+
+        return configs;
+    }
+
+    private static class LocationParamsKey {
+        private final Duration mUpdateInterval;
+        private final int mLocationQuality;
+
+        LocationParamsKey(Duration updateInterval, int locationQuality) {
+            mUpdateInterval = updateInterval;
+            mLocationQuality = locationQuality;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (o == null || getClass() != o.getClass()) return false;
+            LocationParamsKey that = (LocationParamsKey) o;
+            return mLocationQuality == that.mLocationQuality
+                    && Objects.equals(mUpdateInterval, that.mUpdateInterval);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(mUpdateInterval, mLocationQuality);
+        }
+    }
 }
+

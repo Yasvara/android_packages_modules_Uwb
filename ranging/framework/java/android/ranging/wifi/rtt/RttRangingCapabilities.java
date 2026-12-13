@@ -19,11 +19,13 @@ package android.ranging.wifi.rtt;
 import static android.net.wifi.rtt.ResponderConfig.CHANNEL_WIDTH_20MHZ;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.ranging.RangingCapabilities.TechnologyCapabilities;
 import android.ranging.RangingManager;
+import java.util.Objects;
 
 import com.android.ranging.flags.Flags;
 
@@ -79,9 +81,7 @@ public final class RttRangingCapabilities implements Parcelable, TechnologyCapab
                 }
             };
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public @RangingManager.RangingTechnology int getTechnology() {
         return RangingManager.WIFI_NAN_RTT;
@@ -96,25 +96,20 @@ public final class RttRangingCapabilities implements Parcelable, TechnologyCapab
         return mHasPeriodicRangingHardwareFeature;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public int getMaxSupportedBandwidth() {
         return mMaxSupportedBandwidth;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public int getMaxSupportedRxChain() {
         return mMaxSupportedRxChain;
     }
 
     /**
      * Builder for {@link RttRangingCapabilities}
-     *
-     * @hide
      */
+    @Hide
     public static class Builder {
         private boolean mHasPeriodicRangingHardwareFeature = false;
         private int mMaxSupportedBandwidth = CHANNEL_WIDTH_20MHZ;
@@ -163,6 +158,27 @@ public final class RttRangingCapabilities implements Parcelable, TechnologyCapab
         return "RttRangingCapabilities{ "
                 + "mHasPeriodicRangingHwFeature="
                 + mHasPeriodicRangingHardwareFeature
+                + ", mMaxSupportedBandwidth="
+                + mMaxSupportedBandwidth
+                + ", mMaxSupportedRxChain="
+                + mMaxSupportedRxChain
                 + " }";
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof RttRangingCapabilities that)) return false;
+        return mHasPeriodicRangingHardwareFeature == that.mHasPeriodicRangingHardwareFeature
+                && mMaxSupportedBandwidth == that.mMaxSupportedBandwidth
+                && mMaxSupportedRxChain == that.mMaxSupportedRxChain;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(
+                mHasPeriodicRangingHardwareFeature,
+                mMaxSupportedBandwidth,
+                mMaxSupportedRxChain);
     }
 }

@@ -55,6 +55,7 @@ import android.uwb.UwbActivityEnergyInfo;
 import android.uwb.UwbAddress;
 import android.uwb.UwbManager.AdapterStateCallback;
 import android.uwb.timesync.ITimesyncCallbackListener;
+import android.uwb.timesync.TimesyncConfig;
 
 import androidx.annotation.Nullable;
 
@@ -65,6 +66,7 @@ import com.android.server.uwb.data.UwbVendorUciResponse;
 import com.android.server.uwb.info.UwbPowerStats;
 import com.android.server.uwb.jni.INativeUwbManager;
 import com.android.server.uwb.jni.NativeUwbManager;
+import com.android.uwb.flags.Flags;
 
 import com.google.uwb.support.aliro.AliroOpenRangingParams;
 import com.google.uwb.support.aliro.AliroParams;
@@ -134,6 +136,7 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
 
     private boolean mIsDiagnosticsEnabled = false;
     private byte mDiagramsFrameReportsFieldsFlags = 0;
+    private volatile boolean mIsInitializingHw = false;
 
     private final PowerManager.WakeLock mUwbWakeLock;
     private final Context mContext;
@@ -162,9 +165,8 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
     private final RemoteCallbackList<IChannelUsageCallback>
             mChannelUsageCbList = new RemoteCallbackList<>();
     private final Handler mHandler;
-    private GenericSpecificationParams mCachedSpecificationParams;
-    private boolean mNeedCachedSpecParamsUpdate = true;
     private boolean mSetEnabled = false;
+    private volatile boolean mIsUciPassthroughModeEnabled = false;
     private final Set<InitializationFailureListener> mListeners = new ArraySet<>();
 
     /**
@@ -437,10 +439,16 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
 
             updateDeviceState(deviceState, chipId);
 
-            mUwbTask.computeAndNotifyAdapterStateChange(
-                    getReasonFromDeviceState(deviceState),
-                    mUwbCountryCode.getCountryCode(),
-                    mUwbCountryCode.getCountryCodeStatus());
+            if (!mIsInitializingHw) {
+                mUwbTask.computeAndNotifyAdapterStateChange(
+                        getReasonFromDeviceState(deviceState),
+                        mUwbCountryCode.getCountryCode(),
+                        mUwbCountryCode.getCountryCodeStatus());
+            } else {
+                Log.d(TAG, "Suppressing early adapter state notification ("
+                        + getDeviceStateString(deviceState) + ") because "
+                        + "initializeHw() is in progress");
+            }
         } catch (Exception e) {
             Log.e(TAG, "Exception in onDeviceStatusNotificationReceived");
         }
@@ -473,18 +481,27 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
     void notifyAdapterState(int adapterState, int reason) {
         Log.d(TAG, "notifyAdapterState(): adapterState = " + adapterState + ", reason = " + reason);
 
+        List<IUwbAdapterStateCallbacks> callbacksToNotify = new ArrayList<>();
         synchronized (mAdapterStateCallbacksList) {
             if (mAdapterStateCallbacksList.getRegisteredCallbackCount() > 0) {
                 final int count = mAdapterStateCallbacksList.beginBroadcast();
-                for (int i = 0; i < count; i++) {
-                    try {
-                        mAdapterStateCallbacksList.getBroadcastItem(i)
-                                .onAdapterStateChanged(adapterState, reason);
-                    } catch (RemoteException e) {
-                        Log.e(TAG, "onAdapterStateChanged is failed");
+                try {
+                    for (int i = 0; i < count; i++) {
+                        callbacksToNotify.add(mAdapterStateCallbacksList.getBroadcastItem(i));
                     }
+                } finally {
+                    mAdapterStateCallbacksList.finishBroadcast();
                 }
-                mAdapterStateCallbacksList.finishBroadcast();
+            }
+        }
+
+        for (IUwbAdapterStateCallbacks callback : callbacksToNotify) {
+            try {
+                callback.onAdapterStateChanged(adapterState, reason);
+            } catch (RemoteException e) {
+                Log.e(TAG, "onAdapterStateChanged failed", e);
+            } catch (Exception e) {
+                Log.e(TAG, "Exception during onAdapterStateChanged", e);
             }
         }
 
@@ -541,7 +558,7 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
                 countryCode,
                 Optional.of(setCountryCodeStatus));
         Log.d(TAG, "Resetting cached specifications");
-        mNeedCachedSpecParamsUpdate = true;
+        mNativeUwbManager.clearCapsInfoCache();
     }
 
     public void registerAdapterStateCallbacks(IUwbAdapterStateCallbacks adapterStateCallbacks)
@@ -624,6 +641,13 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
         mUwbInjector.getUwbTimesyncManager().unregisterEventCallback(callback, address);
     }
 
+    public TimesyncConfig getTimesyncConfig() {
+        return new TimesyncConfig(
+                mUwbInjector.getDeviceConfigFacade().isAospTimesyncSupported(),
+                mUwbInjector.getDeviceConfigFacade().isTimesyncAccuracyVerified()
+        );
+    }
+
     public void updateChannelStateIfNeeded() {
         if (mLastChannelUsageList.equals(getChannelUsageState())) {
             return;
@@ -631,18 +655,21 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
         Log.i(TAG, "Channel usage status updated: " + getChannelUsageState()
                 + ", previous: " + mLastChannelUsageList);
         mLastChannelUsageList = getChannelUsageState();
+        List<IChannelUsageCallback> callbacksToNotify = new ArrayList<>();
         synchronized (mChannelUsageCbList) {
             if (mChannelUsageCbList.getRegisteredCallbackCount() > 0) {
                 final int count = mChannelUsageCbList.beginBroadcast();
                 for (int i = 0; i < count; i++) {
-                    try {
-                        mChannelUsageCbList.getBroadcastItem(i)
-                                .onChannelUsageUpdated(mLastChannelUsageList);
-                    } catch (RemoteException e) {
-                        Log.e(TAG, "onChannelUsageUpdated failed");
-                    }
+                    callbacksToNotify.add(mChannelUsageCbList.getBroadcastItem(i));
                 }
                 mChannelUsageCbList.finishBroadcast();
+            }
+        }
+        for (IChannelUsageCallback callback : callbacksToNotify) {
+            try {
+                callback.onChannelUsageUpdated(mLastChannelUsageList);
+            } catch (RemoteException e) {
+                Log.e(TAG, "onChannelUsageUpdated failed");
             }
         }
     }
@@ -660,31 +687,9 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
         updateChannelStateIfNeeded();
     }
 
-    /**
-     * Get cached specification params
-     */
-    public GenericSpecificationParams getCachedSpecificationParams(String chipId) {
-        if (mCachedSpecificationParams != null && !mNeedCachedSpecParamsUpdate) {
-            return mCachedSpecificationParams;
-        }
-        // If nothing in cache, populate it.
-        getSpecificationInfo(chipId);
-        mNeedCachedSpecParamsUpdate = false;
-        return mCachedSpecificationParams;
-    }
-
-    /**
-     * Get cached CORE_GET_DEVICE_INFO response, for the given Uwb ChipId.
-     */
+    /** Get specification params for the given Uwb ChipId. */
     @Nullable
-    public UwbDeviceInfoResponse getCachedDeviceInfoResponse(String chipId) {
-        return mChipIdToDeviceInfoResponseMap.get(chipId);
-    }
-
-    /**
-     * Get specification info
-     */
-    public PersistableBundle getSpecificationInfo(String chipId) {
+    public GenericSpecificationParams getSpecificationParams(String chipId) {
         if (!isUwbEnabled()) {
             throw new IllegalStateException("Uwb is not enabled");
         }
@@ -698,7 +703,7 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
         if (specificationParams.first != UwbUciConstants.STATUS_CODE_OK
                 || specificationParams.second == null) {
             Log.e(TAG, "Failed to retrieve specification params");
-            return new PersistableBundle();
+            return null;
         }
         if (specificationParams.second.getFiraSpecificationParams() != null) {
             int uciVersion = Objects.requireNonNull(getCachedDeviceInfoResponse(
@@ -710,11 +715,32 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
                                     .isBackgroundRangingEnabled())
                             .setUciVersionSupported(uciVersion > 100 ? 1 : uciVersion)
                             .setCountryCode(mUwbCountryCode.getCountryCode())
+                            .setDlTdoaRangingIndexesUpdateSupport(mUwbInjector
+                                    .getDeviceConfigFacade()
+                                    .isDlTdoaRangingIndexesUpdateSupported())
                             .build();
             specificationParams.second.setFiraSpecificationParams(firaSpecificationParams);
         }
-        mCachedSpecificationParams = specificationParams.second;
-        return specificationParams.second.toBundle();
+        return specificationParams.second;
+    }
+
+    /** Get cached specification params */
+    public GenericSpecificationParams getCachedSpecificationParams(String chipId) {
+        return getSpecificationParams(chipId);
+    }
+
+    /** Get cached CORE_GET_DEVICE_INFO response, for the given Uwb ChipId. */
+    @Nullable
+    public UwbDeviceInfoResponse getCachedDeviceInfoResponse(String chipId) {
+        return mChipIdToDeviceInfoResponseMap.get(chipId);
+    }
+
+    /** Get specification info */
+    public PersistableBundle getSpecificationInfo(String chipId) {
+        GenericSpecificationParams specificationParams = getSpecificationParams(chipId);
+        return specificationParams != null
+                ? specificationParams.toBundle()
+                : new PersistableBundle();
     }
 
     /**
@@ -743,6 +769,15 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
             String chipId) throws RemoteException {
         if (!isUwbEnabled()) {
             throw new IllegalStateException("Uwb is not enabled");
+        }
+        if (mIsUciPassthroughModeEnabled) {
+            Log.e(TAG, "openRanging - Passthrough mode enabled");
+            try {
+                rangingCallbacks.onRangingOpenFailed(sessionHandle,
+                        RangingChangeReason.SYSTEM_POLICY, new PersistableBundle());
+            } catch (RemoteException e) {
+            }
+            return;
         }
         int sessionId = 0;
         int sessionType = 0;
@@ -1334,6 +1369,7 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
 
         private void initializeHw() {
             try {
+                mIsInitializingHw = true;
                 WatchDogThread watchDog = new WatchDogThread("handleEnable", WATCHDOG_MS);
                 watchDog.start();
 
@@ -1374,9 +1410,6 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
 
                         // Set country code on every enable (example: for the scenario when the
                         // country code was determined/changed while the UWB stack was disabled).
-                        //
-                        // TODO(b/255977441): Handle the case when the countryCode is valid and
-                        // setting the country code returned an error by doing a UWBS reset.
                         Pair<Integer, String> setCountryCodeResult =
                                 mUwbCountryCode.setCountryCode(true);
                         Optional<Integer> setCountryCodeStatus =
@@ -1397,7 +1430,19 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
                     watchDog.cancel();
                 }
             } catch (Exception e) {
-                e.printStackTrace();
+                Log.e(TAG, "Error initializing UWB HW", e);
+                try {
+                    for (String chipId : mUwbInjector.getMultichipData().getChipIds()) {
+                        updateDeviceState(UwbUciConstants.DEVICE_STATE_ERROR, chipId);
+                    }
+                } catch (Exception ex) {
+                    Log.e(TAG, "Error updating device state on initialization failure", ex);
+                }
+                for (InitializationFailureListener listener : mListeners) {
+                    listener.onFailure();
+                }
+            } finally {
+                mIsInitializingHw = false;
             }
         }
 
@@ -1411,6 +1456,8 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
                     mUwbWakeLock.acquire();
                 }
                 mSessionManager.deInitAllSession();
+                mChannelSessionCounter.replaceAll((k, v) -> 0);
+                updateChannelStateIfNeeded();
                 if (!mNativeUwbManager.doDeinitialize()) {
                     Log.w(TAG, "Error disabling UWB");
                     mUwbMetrics.logUwbStateChangeEvent(false, false, false);
@@ -1625,6 +1672,27 @@ public class UwbServiceCore implements INativeUwbManager.DeviceNotification,
         } catch (Exception e) {
             e.printStackTrace();
             return null;
+        }
+    }
+
+    /**
+     * Set UCI passthrough mode.
+     */
+    public boolean setUciPassthroughMode(boolean enable, String chipId) {
+        if (!Flags.uciPassthroughMode()) {
+            Log.w(TAG, "setUciPassthroughMode: flag uci_passthrough_mode is disabled");
+            return false;
+        }
+        byte status = mNativeUwbManager.setUciPassthroughMode(enable, chipId);
+        if (status == STATUS_CODE_OK) {
+            mIsUciPassthroughModeEnabled = enable;
+            Log.i(TAG, "setUciPassthroughMode: successfully " + (enable ? "enabled" : "disabled")
+                    + " for chip " + chipId);
+            return true;
+        } else {
+            Log.e(TAG, "setUciPassthroughMode: failed to " + (enable ? "enable" : "disable")
+                    + " for chip " + chipId + " with status: " + status);
+            return false;
         }
     }
 }

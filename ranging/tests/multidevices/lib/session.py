@@ -44,7 +44,7 @@ class RangingSession:
     self.preferences[responder.id] = preference
     return self
 
-  def start_and_assert_opened(self, start_responders: bool = True, check_responders: bool = True):
+  def start_and_assert_opened(self, start_responders: bool = True, check_responders: bool = True, timeout_s: float = 5.0):
     self.devices[self.initiator_id].start_ranging(self.handle, self.preferences[self.initiator_id])
 
     if start_responders:
@@ -54,11 +54,52 @@ class RangingSession:
     if self._is_using_oob():
       self._handle_oob_start_ranging()
 
-    self.devices[self.initiator_id].assert_ranging_event_received(self.handle, Event.OPENED)
+
+    self.devices[self.initiator_id].assert_ranging_event_received(self.handle, Event.OPENED, timeout_s)
 
     if check_responders:
       for id in self.responder_ids:
-        self.devices[id].assert_ranging_event_received(self.handle, Event.OPENED)
+        self.devices[id].assert_ranging_event_received(self.handle, Event.OPENED, timeout_s)
+
+    return self
+
+  def start_and_assert_open_failed(self, start_responders: bool = True, check_responders: bool = True):
+    self.devices[self.initiator_id].start_ranging(self.handle, self.preferences[self.initiator_id])
+
+    if start_responders:
+      for id in self.responder_ids:
+        self.devices[id].start_ranging(self.handle, self.preferences[id])
+
+    self.devices[self.initiator_id].assert_ranging_event_received(self.handle, Event.OPEN_FAILED)
+
+    if check_responders:
+      for id in self.responder_ids:
+        self.devices[id].assert_ranging_event_received(self.handle, Event.OPEN_FAILED)
+
+    return self
+
+  def start_and_assert_open_fails_during_oob(self, check_responders: bool = True):
+    """Starts the session and pumps initial OOB messages until a runtime failure occurs."""
+    self.devices[self.initiator_id].start_ranging(self.handle, self.preferences[self.initiator_id])
+
+    for id in self.responder_ids:
+      self.devices[id].start_ranging(self.handle, self.preferences[id])
+
+    # Route Capability Request
+    self._oob_initiator_broadcast_to_responders(
+        Event.OOB_SEND_CAPABILITIES_REQUEST
+    )
+    # Route Capability Response
+    self._oob_responders_all_send_to_initiator(
+        Event.OOB_SEND_CAPABILITIES_RESPONSE
+    )
+
+    # After capabilities are exchanged, the runtime permission check should fail the session
+    self.devices[self.initiator_id].assert_ranging_event_received(self.handle, Event.OPEN_FAILED)
+
+    if check_responders:
+      for id in self.responder_ids:
+        self.devices[id].assert_ranging_event_received(self.handle, Event.OPEN_FAILED)
 
     return self
 
@@ -96,6 +137,12 @@ class RangingSession:
         self.handle, MotionState.MOTION_MODERATE
     )
     return self
+
+  def handle_oob_restart_ranging(self):
+    self._handle_oob_stop_ranging()
+    self._oob_initiator_broadcast_to_responders(
+        Event.OOB_SEND_SET_CONFIGURATION
+    )
 
   def _assert_received_data_using_any_technologies(self, check_responders: bool = True):
     for responder_id in self.responder_ids:

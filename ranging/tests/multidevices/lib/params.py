@@ -1,3 +1,4 @@
+# pylint: skip-file
 from abc import ABC, abstractmethod
 import dataclasses
 import enum
@@ -11,6 +12,7 @@ from lib.rtt import RttRangingParams
 from lib.uwb import UwbRangingParams
 from lib.rssi import BleRssiRangingParams
 from lib.wifipd import WifiPdRangingParams
+from lib.location import LocationRangingParams
 
 ADVERTISE_SETTINGS = MappingProxyType(
     {
@@ -55,6 +57,8 @@ class RangingTechnology(enum.IntEnum):
   BLE_RSSI = 3
   WIFI_STA_RTT = 4
   WIFI_PD = 5
+  LOCATION = 6
+  UWB_4AB_NB_MMS = 7
 
 
 @enum.unique
@@ -80,6 +84,7 @@ class DeviceParams:
   rssi_params: BleRssiRangingParams | None = None
   wifi_pd_params: WifiPdRangingParams | None = None
   dltdoa_params: DlTdoaRangingParams | None = None
+  location_params: LocationRangingParams | None = None
 
 
 @dataclasses.dataclass(kw_only=True, frozen=True)

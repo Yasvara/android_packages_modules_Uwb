@@ -133,6 +133,14 @@ public class FiraSpecificationParams extends FiraParams {
 
     private final FiraProtocolVersion mFiraLogicalLinkVersionSupported;
 
+    private final boolean mIsDlTdoaRangingIndexesUpdateSupported;
+
+    private final boolean mIs4abNbMmsSupported;
+
+    private final List<Integer> mSupported4abNbMmsRangingModes;
+
+    private final List<Integer> mSupported4abNbMmsPhyParameterSets;
+
     private static final String KEY_MIN_PHY_VERSION = "min_phy_version";
     private static final String KEY_MAX_PHY_VERSION = "max_phy_version";
     private static final String KEY_MIN_MAC_VERSION = "min_mac_version";
@@ -211,6 +219,17 @@ public class FiraSpecificationParams extends FiraParams {
 
     public static final String KEY_FIRA_LOGICAL_LINK_VERSION = "fira_logical_link_version";
 
+    public static final String KEY_DL_TDOA_RANGING_INDEXES_UPDATE_SUPPORT =
+            "dl_tdoa_ranging_indexes_update_support";
+
+    public static final String KEY_4AB_NB_MMS_SUPPORTED = "4ab_nb_mms_supported";
+
+    public static final String KEY_SUPPORTED_4AB_NB_MMS_NB_MMS_RANGING_MODES =
+            "supported_4abNbMms_ranging_modes";
+
+    public static final String KEY_SUPPORTED_4AB_NB_MMS_NB_MMS_PHY_PARAMETER_SETS =
+            "supported_4abNbMms_phy_parameter_sets";
+
     public static final int DEFAULT_MAX_RANGING_SESSIONS_NUMBER = 5;
 
     public static final FiraProtocolVersion DEFAULT_LOGICAL_LINK_VERSION =
@@ -248,17 +267,31 @@ public class FiraSpecificationParams extends FiraParams {
             Integer maxMessageSize,
             Integer maxDataPacketPayloadSize,
             EnumSet<RangeDataNtfConfigCapabilityFlag> rangeDataNtfConfigCapabilities,
-            int deviceType, boolean suspendRangingSupport, int sessionKeyLength,
-            int dtTagMaxActiveRr, boolean hasBackgroundRangingSupport,
-            boolean hasDtTagBlockSkippingSupport, boolean hasPsduLengthSupport,
-            boolean hasLogicalLinkSupport, boolean hasLogicalLinkAggregatedFrameSupport,
+            int deviceType,
+            boolean suspendRangingSupport,
+            int sessionKeyLength,
+            int dtTagMaxActiveRr,
+            boolean hasBackgroundRangingSupport,
+            boolean hasDtTagBlockSkippingSupport,
+            boolean hasPsduLengthSupport,
+            boolean hasLogicalLinkSupport,
+            boolean hasLogicalLinkAggregatedFrameSupport,
             boolean hasLogicalLinkSecureEndpointSupport,
             boolean hasLogicalLinkNonSecureEndpointSupport,
-            int maxLogicalLinkSupported, int maxLogicalLinkSupportPerSession,
+            int maxLogicalLinkSupported,
+            int maxLogicalLinkSupportPerSession,
             boolean hasLogicalLinkBypassModeSupport,
             String countryCode,
             int uciVersion,
-            FiraProtocolVersion firaLogicalLinkVersionSupported) {
+            FiraProtocolVersion firaLogicalLinkVersionSupported,
+            boolean isDlTdoaRangingIndexesUpdateSupported,
+            boolean is4abNbMmsSupported,
+            List<Integer> supported4abNbMmsRangingModes,
+            List<Integer> supported4abNbMmsPhyParameterSets) {
+        mIs4abNbMmsSupported = is4abNbMmsSupported;
+        mSupported4abNbMmsRangingModes = supported4abNbMmsRangingModes;
+        mSupported4abNbMmsPhyParameterSets = supported4abNbMmsPhyParameterSets;
+        mIsDlTdoaRangingIndexesUpdateSupported = isDlTdoaRangingIndexesUpdateSupported;
         mMinPhyVersionSupported = minPhyVersionSupported;
         mMaxPhyVersionSupported = maxPhyVersionSupported;
         mMinMacVersionSupported = minMacVersionSupported;
@@ -508,6 +541,25 @@ public class FiraSpecificationParams extends FiraParams {
         return mFiraLogicalLinkVersionSupported;
     }
 
+    public boolean isDlTdoaRangingIndexesUpdateSupported() {
+        return mIsDlTdoaRangingIndexesUpdateSupported;
+    }
+
+    /** Gets the 4abNbMms supported. */
+    public boolean is4abNbMmsSupported() {
+        return mIs4abNbMmsSupported;
+    }
+
+    /** Gets the supported4abNbMms ranging modes. */
+    public List<Integer> getSupported4abNbMmsRangingModes() {
+        return mSupported4abNbMmsRangingModes;
+    }
+
+    /** Gets the supported4abNbMms phy parameter sets. */
+    public List<Integer> getSupported4abNbMmsPhyParameterSets() {
+        return mSupported4abNbMmsPhyParameterSets;
+    }
+
     private static int[] toIntArray(List<Integer> data) {
         int[] res = new int[data.size()];
         for (int i = 0; i < data.size(); i++) {
@@ -577,6 +629,15 @@ public class FiraSpecificationParams extends FiraParams {
         bundle.putInt(KEY_UCI_VERSION, mUciVersion);
         bundle.putString(KEY_FIRA_LOGICAL_LINK_VERSION,
                 mFiraLogicalLinkVersionSupported.toString());
+        bundle.putBoolean(KEY_DL_TDOA_RANGING_INDEXES_UPDATE_SUPPORT,
+                mIsDlTdoaRangingIndexesUpdateSupported);
+        bundle.putBoolean(KEY_4AB_NB_MMS_SUPPORTED, mIs4abNbMmsSupported);
+        bundle.putIntArray(
+                KEY_SUPPORTED_4AB_NB_MMS_NB_MMS_RANGING_MODES,
+                toIntArray(mSupported4abNbMmsRangingModes));
+        bundle.putIntArray(
+                KEY_SUPPORTED_4AB_NB_MMS_NB_MMS_PHY_PARAMETER_SETS,
+                toIntArray(mSupported4abNbMmsPhyParameterSets));
         return bundle;
     }
 
@@ -628,6 +689,17 @@ public class FiraSpecificationParams extends FiraParams {
         builder.setCountryCode(bundle.getString(KEY_COUNTRY_CODE));
         builder.setFiraLogicalLinkVersionSupported(
                 FiraProtocolVersion.fromString(bundle.getString(KEY_FIRA_LOGICAL_LINK_VERSION)));
+        builder.setDlTdoaRangingIndexesUpdateSupport(
+                bundle.getBoolean(KEY_DL_TDOA_RANGING_INDEXES_UPDATE_SUPPORT, false));
+        builder.set4abNbMmsSupported(bundle.getBoolean(KEY_4AB_NB_MMS_SUPPORTED, false));
+        int[] modes = bundle.getIntArray(KEY_SUPPORTED_4AB_NB_MMS_NB_MMS_RANGING_MODES);
+        if (modes != null) {
+            builder.setSupported4abNbMmsRangingModes(toIntList(modes));
+        }
+        int[] phys = bundle.getIntArray(KEY_SUPPORTED_4AB_NB_MMS_NB_MMS_PHY_PARAMETER_SETS);
+        if (phys != null) {
+            builder.setSupported4abNbMmsPhyParameterSets(toIntList(phys));
+        }
         return builder;
     }
 
@@ -857,6 +929,14 @@ public class FiraSpecificationParams extends FiraParams {
 
         // LOGICAL_LINK_BYPASS_MODE_SUPPORT
         private boolean mHasLogicalLinkBypassModeSupport = false;
+
+        private boolean mIsDlTdoaRangingIndexesUpdateSupported = false;
+
+        private boolean mIs4abNbMmsSupported = false;
+
+        private List<Integer> mSupported4abNbMmsRangingModes = new ArrayList<>();
+
+        private List<Integer> mSupported4abNbMmsPhyParameterSets = new ArrayList<>();
 
         public FiraSpecificationParams.Builder setMinPhyVersionSupported(
                 FiraProtocolVersion version) {
@@ -1138,6 +1218,11 @@ public class FiraSpecificationParams extends FiraParams {
             return this;
         }
 
+        public FiraSpecificationParams.Builder setDlTdoaRangingIndexesUpdateSupport(boolean value) {
+            mIsDlTdoaRangingIndexesUpdateSupported = value;
+            return this;
+        }
+
         public Builder() {}
 
         public Builder(@NonNull FiraSpecificationParams params) {
@@ -1189,6 +1274,45 @@ public class FiraSpecificationParams extends FiraParams {
             mHasLogicalLinkBypassModeSupport = params.mHasLogicalLinkBypassModeSupport;
             mCountryCode = params.mCountryCode;
             mFiraLogicalLinkVersionSupported = params.mFiraLogicalLinkVersionSupported;
+            mIsDlTdoaRangingIndexesUpdateSupported = params.mIsDlTdoaRangingIndexesUpdateSupported;
+            mIs4abNbMmsSupported = params.mIs4abNbMmsSupported;
+            mSupported4abNbMmsRangingModes = params.mSupported4abNbMmsRangingModes;
+            mSupported4abNbMmsPhyParameterSets = params.mSupported4abNbMmsPhyParameterSets;
+        }
+
+        /**
+         * Sets the 4abNbMms supported.
+         *
+         * @param supported the 4abNbMms supported to set.
+         * @return this builder.
+         */
+        public FiraSpecificationParams.Builder set4abNbMmsSupported(boolean supported) {
+            mIs4abNbMmsSupported = supported;
+            return this;
+        }
+
+        /**
+         * Sets the supported 15.4abNbMms ranging modes.
+         *
+         * @param modes the ranging modes to set.
+         * @return this builder.
+         */
+        public FiraSpecificationParams.Builder setSupported4abNbMmsRangingModes(
+                @NonNull Collection<Integer> modes) {
+            mSupported4abNbMmsRangingModes = new ArrayList<>(modes);
+            return this;
+        }
+
+        /**
+         * Sets the supported 15.4abNbMms PHY parameter sets.
+         *
+         * @param sets the PHY parameter sets to set.
+         * @return this builder.
+         */
+        public FiraSpecificationParams.Builder setSupported4abNbMmsPhyParameterSets(
+                @NonNull Collection<Integer> sets) {
+            mSupported4abNbMmsPhyParameterSets = new ArrayList<>(sets);
+            return this;
         }
 
         public FiraSpecificationParams build() {
@@ -1240,7 +1364,11 @@ public class FiraSpecificationParams extends FiraParams {
                     mHasLogicalLinkBypassModeSupport,
                     mCountryCode,
                     mUciVersion,
-                    mFiraLogicalLinkVersionSupported);
+                    mFiraLogicalLinkVersionSupported,
+                    mIsDlTdoaRangingIndexesUpdateSupported,
+                    mIs4abNbMmsSupported,
+                    mSupported4abNbMmsRangingModes,
+                    mSupported4abNbMmsPhyParameterSets);
         }
     }
 }

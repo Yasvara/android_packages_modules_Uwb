@@ -40,13 +40,17 @@ import static com.google.uwb.support.fira.FiraParams.PsduDataRateCapabilityFlag.
 import static com.google.uwb.support.fira.FiraParams.PsduDataRateCapabilityFlag.HAS_6M81_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.PsduDataRateCapabilityFlag.HAS_7M80_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RANGING_DEVICE_TYPE_CONTROLLER;
+import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_4AB_NB_MMS_SS_TWR_SUPPORT;
+import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_ADS_TWR_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_ALIRO_DS_TWR_DEFERRED_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_DATA_TRANSFER_SUPPORT;
+import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_DS_TWR_NON_DEFERRED_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_DS_TWR_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_ESS_TWR_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_OWR_AOA_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_OWR_DL_TDOA_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_OWR_UL_TDOA_SUPPORT;
+import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_SS_TWR_NON_DEFERRED_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RangingRoundCapabilityFlag.HAS_SS_TWR_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RframeCapabilityFlag.HAS_SP0_RFRAME_SUPPORT;
 import static com.google.uwb.support.fira.FiraParams.RframeCapabilityFlag.HAS_SP1_RFRAME_SUPPORT;
@@ -125,7 +129,7 @@ public class FiraDecoderTest {
                     + "030401050103" // Mac version
                     + "040101" // Device type
                     + "05020301" // Device roles
-                    + "0602FF0A" // Ranging method
+                    + "0602FF0B" // Ranging method
                     + "070103" // STS config
                     + "080107" // Multi node modes
                     + "090100" // Ranging time struct
@@ -192,7 +196,9 @@ public class FiraDecoderTest {
         assertThat(firaSpecificationParams.getRangingRoundCapabilities()).isEqualTo(
                 EnumSet.of(HAS_DS_TWR_SUPPORT, HAS_SS_TWR_SUPPORT, HAS_OWR_UL_TDOA_SUPPORT,
                         HAS_OWR_DL_TDOA_SUPPORT, HAS_OWR_AOA_SUPPORT, HAS_ESS_TWR_SUPPORT,
-                        HAS_DATA_TRANSFER_SUPPORT, HAS_ALIRO_DS_TWR_DEFERRED_SUPPORT));
+                        HAS_ADS_TWR_SUPPORT, HAS_DATA_TRANSFER_SUPPORT,
+                        HAS_ALIRO_DS_TWR_DEFERRED_SUPPORT, HAS_SS_TWR_NON_DEFERRED_SUPPORT,
+                        HAS_DS_TWR_NON_DEFERRED_SUPPORT));
         assertThat(firaSpecificationParams.hasNonDeferredModeSupport()).isTrue();
 
         assertThat(firaSpecificationParams.getStsCapabilities()).isEqualTo(
@@ -278,6 +284,38 @@ public class FiraDecoderTest {
                 .getDecoder(FiraParams.PROTOCOL_NAME, mUwbInjector)
                 .getParams(tlvDecoderBuffer, FiraSpecificationParams.class, PROTOCOL_VERSION_2_0);
         verifyFiraSpecificationVersion2(firaSpecificationParams);
+    }
+
+    @Test
+    public void testGetFiraSpecification4abNbMmsSsTwr() throws Exception {
+        String testFiraSpecificationTlvString4abNbMmsSsTwr =
+                TEST_FIRA_SPECIFICATION_TLV_STRING_VER_2.replace("0602FF0B", "0602FF8B");
+        TlvDecoderBuffer tlvDecoderBuffer =
+                new TlvDecoderBuffer(
+                        UwbUtil.getByteArray(testFiraSpecificationTlvString4abNbMmsSsTwr),
+                        TEST_FIRA_SPECIFICATION_TLV_NUM_PARAMS_VER_2);
+        assertThat(tlvDecoderBuffer.parse()).isTrue();
+
+        FiraSpecificationParams firaSpecificationParams =
+                mFiraDecoder.getParams(
+                        tlvDecoderBuffer, FiraSpecificationParams.class, PROTOCOL_VERSION_2_0);
+
+        assertThat(firaSpecificationParams).isNotNull();
+        assertThat(firaSpecificationParams.getRangingRoundCapabilities())
+                .contains(HAS_4AB_NB_MMS_SS_TWR_SUPPORT);
+        assertThat(firaSpecificationParams.getRangingRoundCapabilities())
+                .containsAtLeast(
+                        HAS_DS_TWR_SUPPORT,
+                        HAS_SS_TWR_SUPPORT,
+                        HAS_OWR_UL_TDOA_SUPPORT,
+                        HAS_OWR_DL_TDOA_SUPPORT,
+                        HAS_OWR_AOA_SUPPORT,
+                        HAS_ESS_TWR_SUPPORT,
+                        HAS_ADS_TWR_SUPPORT,
+                        HAS_DATA_TRANSFER_SUPPORT,
+                        HAS_ALIRO_DS_TWR_DEFERRED_SUPPORT,
+                        HAS_SS_TWR_NON_DEFERRED_SUPPORT,
+                        HAS_DS_TWR_NON_DEFERRED_SUPPORT);
     }
 
     public static void verifyFiraSpecificationVersion1(
@@ -367,5 +405,19 @@ public class FiraDecoderTest {
                 .getDecoder(FiraParams.PROTOCOL_NAME, mUwbInjector)
                 .getParams(tlvDecoderBuffer, FiraSpecificationParams.class, PROTOCOL_VERSION_1_1);
         verifyFiraSpecificationVersion1(firaSpecificationParams);
+    }
+
+    @Test
+    public void testFiraSpecificationParams4abNbMms() {
+        FiraSpecificationParams params =
+                new FiraSpecificationParams.Builder()
+                        .set4abNbMmsSupported(true)
+                        .setSupported4abNbMmsRangingModes(List.of(1, 2))
+                        .setSupported4abNbMmsPhyParameterSets(List.of(3, 4))
+                        .build();
+        FiraSpecificationParams fromBundle = FiraSpecificationParams.fromBundle(params.toBundle());
+        assertThat(fromBundle.is4abNbMmsSupported()).isTrue();
+        assertThat(fromBundle.getSupported4abNbMmsRangingModes()).containsExactly(1, 2);
+        assertThat(fromBundle.getSupported4abNbMmsPhyParameterSets()).containsExactly(3, 4);
     }
 }

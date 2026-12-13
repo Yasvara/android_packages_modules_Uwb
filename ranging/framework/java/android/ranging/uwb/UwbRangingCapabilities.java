@@ -17,7 +17,9 @@
 package android.ranging.uwb;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.ranging.DataNotificationConfig.NotificationConfigType;
@@ -35,6 +37,7 @@ import com.android.ranging.flags.Flags;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Represents the capabilities of Ultra-Wideband (UWB) ranging technology.
@@ -45,6 +48,7 @@ import java.util.List;
  */
 @FlaggedApi(Flags.FLAG_RANGING_STACK_ENABLED)
 public final class UwbRangingCapabilities implements Parcelable, TechnologyCapabilities {
+
 
     private final boolean mSupportsDistance;
     private final boolean mSupportsAzimuthalAngle;
@@ -61,6 +65,8 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
     private final String mCountryCode;
     private final boolean mSupportsDlTdoa;
     private final List<Integer> mSupportedAntennaModes;
+    private final boolean mSupportsDlTdoaRangingIndexesUpdate;
+    private final Uwb4abCapabilities mUwb4abCapabilities;
 
     private UwbRangingCapabilities(Builder builder) {
         mSupportsDistance = builder.mSupportsDistance;
@@ -78,6 +84,15 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
         mCountryCode = builder.mCountryCode;
         mSupportsDlTdoa = builder.mSupportsDlTdoa;
         mSupportedAntennaModes = builder.mSupportedAntennaModes;
+        mSupportsDlTdoaRangingIndexesUpdate =
+                builder.mSupportsDlTdoaRangingIndexesUpdate;
+        mUwb4abCapabilities = builder.mUwb4abCapabilities;
+    }
+
+    private static List<Integer> readSortedList(Parcel in) {
+        List<Integer> list = new ArrayList<>();
+        in.readList(list, Integer.class.getClassLoader(), Integer.class);
+        return list.stream().distinct().sorted().toList();
     }
 
     private UwbRangingCapabilities(Parcel in) {
@@ -86,23 +101,21 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
         mSupportsElevationAngle = in.readByte() != 0;
         mSupportsRangingIntervalReconfigure = in.readByte() != 0;
         mMinRangingInterval = Duration.ofMillis(in.readLong());
-        mSupportedChannels = new ArrayList<>();
-        in.readList(mSupportedChannels, Integer.class.getClassLoader(), Integer.class);
-        mSupportedNtfConfigs = new ArrayList<>();
-        in.readList(mSupportedNtfConfigs, Integer.class.getClassLoader(), Integer.class);
-        mSupportedConfigIds = new ArrayList<>();
-        in.readList(mSupportedConfigIds, Integer.class.getClassLoader(), Integer.class);
-        mSupportedSlotDurations = new ArrayList<>();
-        in.readList(mSupportedSlotDurations, Integer.class.getClassLoader(), Integer.class);
-        mSupportedRangingUpdateRates = new ArrayList<>();
-        in.readList(mSupportedRangingUpdateRates, Integer.class.getClassLoader(), Integer.class);
-        mSupportedPreambleIndexes = new ArrayList<>();
-        in.readList(mSupportedPreambleIndexes, Integer.class.getClassLoader(), Integer.class);
+        mSupportedChannels = readSortedList(in);
+        mSupportedNtfConfigs = readSortedList(in);
+        mSupportedConfigIds = readSortedList(in);
+        mSupportedSlotDurations = readSortedList(in);
+        mSupportedRangingUpdateRates = readSortedList(in);
+        mSupportedPreambleIndexes = readSortedList(in);
         mHasBackgroundRangingSupport = in.readByte() != 0;
         mCountryCode = in.readString();
         mSupportsDlTdoa = in.readBoolean();
-        mSupportedAntennaModes = new ArrayList<>();
-        in.readList(mSupportedAntennaModes, Integer.class.getClassLoader(), Integer.class);
+        mSupportedAntennaModes = readSortedList(in);
+        mSupportsDlTdoaRangingIndexesUpdate = in.readBoolean();
+        mUwb4abCapabilities =
+                in.readParcelable(
+                        Uwb4abCapabilities.class.getClassLoader(),
+                        Uwb4abCapabilities.class);
     }
 
     @NonNull
@@ -119,9 +132,7 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
                 }
             };
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public @RangingManager.RangingTechnology int getTechnology() {
         return RangingManager.UWB;
@@ -253,9 +264,8 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
 
     /**
      * Get the 2-letter ISO 3166 country code.
-     *
-     * @hide
      */
+    @Hide
     @NonNull
     public String getCountryCode() {
         return mCountryCode;
@@ -284,8 +294,39 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
     }
 
     /**
-     * @hide
+     * Whether Downlink time difference of arrival (DL-TDOA) dynamic ranging round indexes update
+     * is supported. If true, apps can use
+     * {@link android.ranging.RangingSession#updateDlTdoaRangingRoundsFiraPacket(List)} to
+     * update the ranging round indexes for an ongoing DL-TDoA session.
+     *
+     * @return true if dynamic update is supported.
      */
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    public boolean isDlTdoaRangingIndexesUpdateSupported() {
+        return mSupportsDlTdoaRangingIndexesUpdate;
+    }
+
+    /**
+     * Returns whether 15.4abNbMms Narrow-Band Assisted (NBA) ranging is supported.
+     *
+     * @return true if 4abNbMms is supported.
+     */
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    public boolean is4abNbMmsSupported() {
+        return mUwb4abCapabilities != null;
+    }
+
+    /**
+     * Gets the 15.4abNbMms capabilities.
+     *
+     * @return the {@link Uwb4abCapabilities} or null if not supported.
+     */
+    @Nullable
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    public Uwb4abCapabilities getUwb4abCapabilities() {
+        return mUwb4abCapabilities;
+    }
+
     @Override
     public int describeContents() {
         return 0;
@@ -308,29 +349,32 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
         dest.writeString(mCountryCode);
         dest.writeBoolean(mSupportsDlTdoa);
         dest.writeList(mSupportedAntennaModes);
+        dest.writeBoolean(mSupportsDlTdoaRangingIndexesUpdate);
+        dest.writeParcelable(mUwb4abCapabilities, flags);
     }
 
     /**
      * Builder for {@link UwbRangingCapabilities}
-     *
-     * @hide
      */
+    @Hide
     public static class Builder {
         private boolean mSupportsDistance;
         private boolean mSupportsAzimuthalAngle;
         private boolean mSupportsElevationAngle;
         private boolean mSupportsRangingIntervalReconfigure;
         private Duration mMinRangingInterval;
-        private List<Integer> mSupportedChannels;
-        private List<Integer> mSupportedNtfConfigs;
-        private List<Integer> mSupportedConfigIds;
-        private List<Integer> mSupportedSlotDurations;
-        private List<Integer> mSupportedRangingUpdateRates;
-        private List<Integer> mSupportedPreambleIndexes;
+        private List<Integer> mSupportedChannels = new ArrayList<>();
+        private List<Integer> mSupportedNtfConfigs = new ArrayList<>();
+        private List<Integer> mSupportedConfigIds = new ArrayList<>();
+        private List<Integer> mSupportedSlotDurations = new ArrayList<>();
+        private List<Integer> mSupportedRangingUpdateRates = new ArrayList<>();
+        private List<Integer> mSupportedPreambleIndexes = new ArrayList<>();
         private boolean mHasBackgroundRangingSupport;
         private String mCountryCode;
         private boolean mSupportsDlTdoa = false;
-        private List<Integer> mSupportedAntennaModes;
+        private List<Integer> mSupportedAntennaModes = new ArrayList<>();
+        private boolean mSupportsDlTdoaRangingIndexesUpdate = false;
+        private Uwb4abCapabilities mUwb4abCapabilities = null;
 
         /**
          * Sets supports distance.
@@ -398,11 +442,13 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
          *
          * @param supportedChannels the supported channels
          * @return the supported channels
-         * @throws IllegalArgumentException if the provided list is null.
+         * @throws NullPointerException if the provided list is null.
          */
         @NonNull
-        public Builder setSupportedChannels(List<Integer> supportedChannels) {
-            this.mSupportedChannels = supportedChannels;
+        public Builder setSupportedChannels(@NonNull List<Integer> supportedChannels) {
+            Objects.requireNonNull(supportedChannels);
+            this.mSupportedChannels =
+                    supportedChannels.stream().distinct().sorted().toList();
             return this;
         }
 
@@ -411,11 +457,14 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
          *
          * @param supportedPreambleIndexes the supported preamble indexes
          * @return {@link Builder} instance.
-         * @throws IllegalArgumentException if the provided list is null.
+         * @throws NullPointerException if the provided list is null.
          */
         @NonNull
-        public Builder setSupportedPreambleIndexes(List<Integer> supportedPreambleIndexes) {
-            this.mSupportedPreambleIndexes = supportedPreambleIndexes;
+        public Builder setSupportedPreambleIndexes(
+                @NonNull List<Integer> supportedPreambleIndexes) {
+            Objects.requireNonNull(supportedPreambleIndexes);
+            this.mSupportedPreambleIndexes =
+                    supportedPreambleIndexes.stream().distinct().sorted().toList();
             return this;
         }
 
@@ -424,11 +473,14 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
          *
          * @param supportedNtfConfigs the supported ntf configs
          * @return the supported ntf configs
-         * @throws IllegalArgumentException if the provided list is null.
+         * @throws NullPointerException if the provided list is null.
          */
         @NonNull
-        public Builder setSupportedNtfConfigs(@NonNull List<Integer> supportedNtfConfigs) {
-            this.mSupportedNtfConfigs = supportedNtfConfigs;
+        public Builder setSupportedNtfConfigs(
+                @NonNull List<Integer> supportedNtfConfigs) {
+            Objects.requireNonNull(supportedNtfConfigs);
+            this.mSupportedNtfConfigs =
+                    supportedNtfConfigs.stream().distinct().sorted().toList();
             return this;
         }
 
@@ -437,11 +489,14 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
          *
          * @param supportedConfigIds the supported config ids
          * @return the supported config ids
-         * @throws IllegalArgumentException if the provided list is null.
+         * @throws NullPointerException if the provided list is null.
          */
         @NonNull
-        public Builder setSupportedConfigIds(@NonNull List<Integer> supportedConfigIds) {
-            this.mSupportedConfigIds = supportedConfigIds;
+        public Builder setSupportedConfigIds(
+                @NonNull List<Integer> supportedConfigIds) {
+            Objects.requireNonNull(supportedConfigIds);
+            this.mSupportedConfigIds =
+                    supportedConfigIds.stream().distinct().sorted().toList();
             return this;
         }
 
@@ -450,11 +505,14 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
          *
          * @param supportedSlotDurations the supported slot durations
          * @return the supported slot durations
-         * @throws IllegalArgumentException if the provided list is null.
+         * @throws NullPointerException if the provided list is null.
          */
         @NonNull
-        public Builder setSupportedSlotDurations(@NonNull List<Integer> supportedSlotDurations) {
-            this.mSupportedSlotDurations = supportedSlotDurations;
+        public Builder setSupportedSlotDurations(
+                @NonNull List<Integer> supportedSlotDurations) {
+            Objects.requireNonNull(supportedSlotDurations);
+            this.mSupportedSlotDurations =
+                    supportedSlotDurations.stream().distinct().sorted().toList();
             return this;
         }
 
@@ -463,12 +521,14 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
          *
          * @param supportedRangingUpdateRates the supported ranging update rates
          * @return the supported ranging update rates
-         * @throws IllegalArgumentException if the provided list is null.
+         * @throws NullPointerException if the provided list is null.
          */
         @NonNull
         public Builder setSupportedRangingUpdateRates(
                 @NonNull List<Integer> supportedRangingUpdateRates) {
-            this.mSupportedRangingUpdateRates = supportedRangingUpdateRates;
+            Objects.requireNonNull(supportedRangingUpdateRates);
+            this.mSupportedRangingUpdateRates =
+                    supportedRangingUpdateRates.stream().distinct().sorted().toList();
             return this;
         }
 
@@ -510,11 +570,43 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
          *
          * @param supportedAntennaModes the supported antenna modes
          * @return the supported antenna modes
-         * @throws IllegalArgumentException if the provided list is null.
+         * @throws NullPointerException if the provided list is null.
          */
         @NonNull
-        public Builder setSupportedAntennaModes(@NonNull List<Integer> supportedAntennaModes) {
-            this.mSupportedAntennaModes = supportedAntennaModes;
+        public Builder setSupportedAntennaModes(
+                @NonNull List<Integer> supportedAntennaModes) {
+            Objects.requireNonNull(supportedAntennaModes);
+            this.mSupportedAntennaModes =
+                    supportedAntennaModes.stream().distinct().sorted().toList();
+            return this;
+        }
+
+        /**
+         * @param supportsDlTdoaRangingIndexesUpdate whether DL-TDOA dynamic ranging round indexes
+         * update is supported by. If true, apps can use
+         * {@link android.ranging.RangingSession#updateDlTdoaRangingRoundsFiraPacket(List)} to
+         *  update ranging round indexes dynamically for an ongoing DL-TDoA session.
+         *
+         * @return this builder instance for method chaining.
+         */
+        @NonNull
+        @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+        public Builder setDlTdoaRangingIndexesUpdateSupported(
+                boolean supportsDlTdoaRangingIndexesUpdate) {
+            this.mSupportsDlTdoaRangingIndexesUpdate = supportsDlTdoaRangingIndexesUpdate;
+            return this;
+        }
+
+        /**
+         * Sets the 15.4abNbMms capabilities.
+         *
+         * @param uwb4abCapabilities 4abNbMms capabilities.
+         * @return this builder instance for method chaining.
+         */
+        @NonNull
+        @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+        public Builder setUwb4abCapabilities(@Nullable Uwb4abCapabilities uwb4abCapabilities) {
+            this.mUwb4abCapabilities = uwb4abCapabilities;
             return this;
         }
 
@@ -562,6 +654,58 @@ public final class UwbRangingCapabilities implements Parcelable, TechnologyCapab
                 + mSupportsDlTdoa
                 + ", mSupportedAntennaModes="
                 + mSupportedAntennaModes
+                + ", mSupportsDlTdoaRangingIndexesUpdate="
+                + mSupportsDlTdoaRangingIndexesUpdate
+                + ", mUwb4abCapabilities="
+                + mUwb4abCapabilities
                 + " }";
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof UwbRangingCapabilities that)) return false;
+        return mSupportsDistance == that.mSupportsDistance
+                && mSupportsAzimuthalAngle == that.mSupportsAzimuthalAngle
+                && mSupportsElevationAngle == that.mSupportsElevationAngle
+                && mSupportsRangingIntervalReconfigure == that.mSupportsRangingIntervalReconfigure
+                && mHasBackgroundRangingSupport == that.mHasBackgroundRangingSupport
+                && mSupportsDlTdoa == that.mSupportsDlTdoa
+                && mSupportsDlTdoaRangingIndexesUpdate == that.mSupportsDlTdoaRangingIndexesUpdate
+                && Objects.equals(mMinRangingInterval, that.mMinRangingInterval)
+                && Objects.equals(mSupportedChannels, that.mSupportedChannels)
+                && Objects.equals(mSupportedNtfConfigs, that.mSupportedNtfConfigs)
+                && Objects.equals(mSupportedConfigIds, that.mSupportedConfigIds)
+                && Objects.equals(
+                        mSupportedSlotDurations, that.mSupportedSlotDurations)
+                && Objects.equals(
+                        mSupportedRangingUpdateRates, that.mSupportedRangingUpdateRates)
+                && Objects.equals(
+                        mSupportedPreambleIndexes, that.mSupportedPreambleIndexes)
+                && Objects.equals(mCountryCode, that.mCountryCode)
+                && Objects.equals(mSupportedAntennaModes, that.mSupportedAntennaModes)
+                && Objects.equals(mUwb4abCapabilities, that.mUwb4abCapabilities);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(
+                mSupportsDistance,
+                mSupportsAzimuthalAngle,
+                mSupportsElevationAngle,
+                mSupportsRangingIntervalReconfigure,
+                mHasBackgroundRangingSupport,
+                mSupportsDlTdoa,
+                mSupportsDlTdoaRangingIndexesUpdate,
+                mMinRangingInterval,
+                mSupportedChannels,
+                mSupportedNtfConfigs,
+                mSupportedConfigIds,
+                mSupportedSlotDurations,
+                mSupportedRangingUpdateRates,
+                mSupportedPreambleIndexes,
+                mCountryCode,
+                mSupportedAntennaModes,
+                mUwb4abCapabilities);
     }
 }

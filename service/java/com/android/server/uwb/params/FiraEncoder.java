@@ -272,6 +272,55 @@ public class FiraEncoder extends TlvEncoder {
         if (params.getDlTdoaMeasurementVersion() == DL_TDOA_MEASUREMENT_VERSION_2) {
             tlvBufferBuilder.putByte(ConfigParam.DL_TDOA_MEASUREMENT_NTF_V2, (byte) 1);
         }
+        if (params.get4abNbMmsRangingMode() != 0) {
+            tlvBufferBuilder
+                    .putShort(
+                            ConfigParam.UWB_4AB_NB_MMS_NUM_FRAGMENTS,
+                            (short) params.get4abNbMmsNumFragments())
+                    .putShort(
+                            ConfigParam.UWB_4AB_NB_MMS_NB_CHANNEL,
+                            (short) params.get4abNbMmsNbChannel())
+                    .putByte(
+                            ConfigParam.UWB_4AB_NB_MMS_CCA_MODE,
+                            (byte) (params.get4abNbMmsCcaMode() ? 1 : 0))
+                    .putByte(
+                            ConfigParam.UWB_4AB_NB_MMS_CCA_DURATION,
+                            (byte) params.get4abNbMmsCcaDuration())
+                    .putByte(
+                            ConfigParam.UWB_4AB_NB_MMS_RANGING_MODE,
+                            (byte) params.get4abNbMmsRangingMode())
+                    .putByte(
+                            ConfigParam.UWB_4AB_NB_MMS_PHY_PARAMETER_SET,
+                            (byte) params.get4abNbMmsPhyParameterSet())
+                    .putShort(
+                            ConfigParam.UWB_4AB_NB_MMS_RP_SLOT_NB,
+                            (short) params.get4abNbMmsRpSlotNb())
+                    .putByte(
+                            ConfigParam.UWB_4AB_NB_MMS_RSF_CODE_IDX,
+                            (byte) params.get4abNbMmsRsfCodeIdx())
+                    .putByte(
+                            ConfigParam.UWB_4AB_NB_MMS_RSF_ZEROS,
+                            (byte) params.get4abNbMmsRsfZeros())
+                    .putByte(ConfigParam.UWB_4AB_NB_MMS_MSR, (byte) params.get4abNbMmsMsr())
+                    .putByte(
+                            ConfigParam.UWB_4AB_NB_MMS_RIF_LENGTH,
+                            (byte) params.get4abNbMmsRifLength())
+                    .putByte(
+                            ConfigParam.UWB_4AB_NB_MMS_REPORT_MODE,
+                            (byte) params.get4abNbMmsReportMode());
+            if (params.get4abNbMmsDeviceIrk() != null) {
+                tlvBufferBuilder.putByteArray(
+                        ConfigParam.UWB_4AB_NB_MMS_DEVICE_IRK, params.get4abNbMmsDeviceIrk());
+            }
+            if (params.get4abNbMmsDstIrk() != null) {
+                tlvBufferBuilder.putByteArray(
+                        ConfigParam.UWB_4AB_NB_MMS_DST_IRK, params.get4abNbMmsDstIrk());
+            }
+            if (params.get4abNbMmsDstRpaPrand() != null) {
+                tlvBufferBuilder.putByteArray(
+                        ConfigParam.UWB_4AB_NB_MMS_DST_RPA_PRAND, params.get4abNbMmsDstRpaPrand());
+            }
+        }
         return tlvBufferBuilder.build();
     }
 
@@ -280,7 +329,8 @@ public class FiraEncoder extends TlvEncoder {
             if (rangingUsage == FiraParams.RANGING_ROUND_USAGE_SS_TWR_DEFERRED_MODE
                     || rangingUsage == FiraParams.RANGING_ROUND_USAGE_DS_TWR_DEFERRED_MODE
                     || rangingUsage == FiraParams.RANGING_ROUND_USAGE_SS_TWR_NON_DEFERRED_MODE
-                    || rangingUsage == FiraParams.RANGING_ROUND_USAGE_DS_TWR_NON_DEFERRED_MODE) {
+                    || rangingUsage == FiraParams.RANGING_ROUND_USAGE_DS_TWR_NON_DEFERRED_MODE
+                    || rangingUsage == FiraParams.RANGING_ROUND_USAGE_4AB_NB_MMS_SS_TWR) {
                 return true;
             }
         }
@@ -397,6 +447,12 @@ public class FiraEncoder extends TlvEncoder {
                 tlvBuilder.putByte(ConfigParam.SUSPEND_RANGING_ROUNDS,
                         (byte) suspendRangingRounds.intValue());
         }
+
+        Integer sessionPriority = params.getSessionPriority();
+        if (sessionPriority != null) {
+            tlvBuilder.putByte(ConfigParam.SESSION_PRIORITY,
+                    (byte) sessionPriority.intValue());
+        }
         return tlvBuilder.build();
     }
 
@@ -423,7 +479,7 @@ public class FiraEncoder extends TlvEncoder {
         // b2 : Ranging Control Phase
         rangingRoundControl |= (byte) (params.hasRangingControlPhase() ? 0x04 : 0x00);
 
-        // b6 : Measurement Report Message
+        // b6 : Measurement Report Phase
         if (params.getScheduledMode() == FiraParams.CONTENTION_BASED_RANGING) {
             if (params.getMeasurementReportPhase() == FiraParams.MEASUREMENT_REPORT_PHASE_SET) {
                 rangingRoundControl |= (byte) 0x40;

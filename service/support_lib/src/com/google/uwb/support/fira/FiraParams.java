@@ -47,6 +47,7 @@ public abstract class FiraParams extends Params {
 
     public static final FiraProtocolVersion PROTOCOL_VERSION_1_1 = new FiraProtocolVersion(1, 1);
     public static final FiraProtocolVersion PROTOCOL_VERSION_2_0 = new FiraProtocolVersion(2, 0);
+    public static final FiraProtocolVersion PROTOCOL_VERSION_3_0 = new FiraProtocolVersion(3, 0);
     public static final FiraProtocolVersion PROTOCOL_VERSION_4_0 = new FiraProtocolVersion(4, 0);
 
     /** Service ID for FiRa profile */
@@ -183,10 +184,13 @@ public abstract class FiraParams extends Params {
                 RANGING_ROUND_USAGE_DS_TWR_DEFERRED_MODE,
                 RANGING_ROUND_USAGE_SS_TWR_NON_DEFERRED_MODE,
                 RANGING_ROUND_USAGE_DS_TWR_NON_DEFERRED_MODE,
-                RANGING_ROUND_USAGE_OWR_AOA_MEASUREMENT,
                 RANGING_ROUND_USAGE_DL_TDOA,
+                RANGING_ROUND_USAGE_OWR_AOA_MEASUREMENT,
+                RANGING_ROUND_USAGE_ESS_TWR_NON_DEFERRED_MODE_CONTENTION_BASED,
+                RANGING_ROUND_USAGE_ADS_TWR_NON_DEFERRED_MODE_CONTENTION_BASED,
                 RANGING_ROUND_USAGE_DATA_TRANSFER_MODE,
                 RANGING_ROUND_USAGE_HYBRID_RANGING_MODE,
+                RANGING_ROUND_USAGE_4AB_NB_MMS_SS_TWR,
             })
     public @interface RangingRoundUsage {}
 
@@ -211,11 +215,20 @@ public abstract class FiraParams extends Params {
     /** OWR for AoA measurement */
     public static final int RANGING_ROUND_USAGE_OWR_AOA_MEASUREMENT = 6;
 
+    /** Enhanced single-sided two-way ranging, non-deferred, contention-based */
+    public static final int RANGING_ROUND_USAGE_ESS_TWR_NON_DEFERRED_MODE_CONTENTION_BASED = 7;
+
+    /** Alternative double-sided two-way ranging, non-deferred, contention-based */
+    public static final int RANGING_ROUND_USAGE_ADS_TWR_NON_DEFERRED_MODE_CONTENTION_BASED = 8;
+
     /** Data transfer mode */
     public static final int RANGING_ROUND_USAGE_DATA_TRANSFER_MODE = 9;
 
     /** Hybrid ranging mode */
     public static final int RANGING_ROUND_USAGE_HYBRID_RANGING_MODE = 0x0A;
+
+    /** Multi-millisecond Single-Sided Two-Way Ranging */
+    public static final int RANGING_ROUND_USAGE_4AB_NB_MMS_SS_TWR = 0xFF;
 
     /** Multi-Node mode */
     @IntDef(
@@ -704,6 +717,7 @@ public abstract class FiraParams extends Params {
                     STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPCM_CONFIG_SUCCESS,
                     STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_ERROR_DUPLICATE_SLOT_ASSIGNMENT,
                     STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_ERROR_DTPML_OVERSIZE,
+                    STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPML_REPETITION_DISABLED,
             })
     public @interface DataTransferPhaseConfigNtfStatusCode {}
 
@@ -711,8 +725,9 @@ public abstract class FiraParams extends Params {
     public static final int
             STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_ERROR_DUPLICATE_SLOT_ASSIGNMENT = 1;
     public static final int STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_ERROR_DTPML_OVERSIZE = 2;
+    public static final int STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPML_REPETITION_DISABLED = 3;
 
-    /** State change reason codes defined in UCI table-15 */
+    /** State change reason codes defined in UCI table-17 */
     @IntDef(
             value = {
                 STATE_CHANGE_REASON_CODE_BY_COMMANDS,
@@ -727,6 +742,11 @@ public abstract class FiraParams extends Params {
                 STATE_CHANGE_REASON_CODE_ERROR_HUS_CFP_PHASE_TOO_SHORT,
                 STATE_CHANGE_REASON_CODE_ERROR_HUS_CAP_PHASE_TOO_SHORT,
                 STATE_CHANGE_REASON_CODE_ERROR_HUS_OTHERS,
+                STATE_CHANGE_REASON_CODE_ERROR_UWB_INITIATION_TIME_EXPIRED,
+                STATE_CHANGE_REASON_CODE_ERROR_HUS_INVALID_SLOT_DURATION,
+                STATE_CHANGE_REASON_CODE_ERROR_STATUS_CMT3_SEGMENTATION_NOT_POSSIBLE,
+                STATE_CHANGE_REASON_CODE_ERROR_HOPPING_NOT_ALLOWED_ON_REF_SESSION,
+                STATE_CHANGE_REASON_CODE_ERROR_BLOCK_STRIDING_NOT_ALLOWED_ON_REF_SESSION,
             })
     public @interface StateChangeReasonCode {}
 
@@ -742,6 +762,14 @@ public abstract class FiraParams extends Params {
     public static final int STATE_CHANGE_REASON_CODE_ERROR_HUS_CFP_PHASE_TOO_SHORT = 0x27;
     public static final int STATE_CHANGE_REASON_CODE_ERROR_HUS_CAP_PHASE_TOO_SHORT = 0x28;
     public static final int STATE_CHANGE_REASON_CODE_ERROR_HUS_OTHERS = 0x29;
+    public static final int STATE_CHANGE_REASON_CODE_ERROR_UWB_INITIATION_TIME_EXPIRED = 0x42;
+    public static final int STATE_CHANGE_REASON_CODE_ERROR_HUS_INVALID_SLOT_DURATION = 0x43;
+    public static final int
+            STATE_CHANGE_REASON_CODE_ERROR_STATUS_CMT3_SEGMENTATION_NOT_POSSIBLE = 0x44;
+    public static final int
+            STATE_CHANGE_REASON_CODE_ERROR_HOPPING_NOT_ALLOWED_ON_REF_SESSION = 0x45;
+    public static final int
+            STATE_CHANGE_REASON_CODE_ERROR_BLOCK_STRIDING_NOT_ALLOWED_ON_REF_SESSION = 0x46;
 
     /** Multicast controlee add/delete actions defined in UCI */
     @IntDef(
@@ -967,7 +995,10 @@ public abstract class FiraParams extends Params {
         HAS_ESS_TWR_SUPPORT(1 << 5),
         HAS_ADS_TWR_SUPPORT(1 << 6),
         HAS_DATA_TRANSFER_SUPPORT(1 << 7),
-        HAS_ALIRO_DS_TWR_DEFERRED_SUPPORT(1 << 8);
+        HAS_ALIRO_DS_TWR_DEFERRED_SUPPORT(1 << 8),
+        HAS_SS_TWR_NON_DEFERRED_SUPPORT(1 << 9),
+        HAS_DS_TWR_NON_DEFERRED_SUPPORT(1 << 10),
+        HAS_4AB_NB_MMS_SS_TWR_SUPPORT(1 << 31);
 
         private final long mValue;
 

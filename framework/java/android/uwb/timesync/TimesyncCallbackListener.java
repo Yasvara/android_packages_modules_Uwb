@@ -16,6 +16,7 @@
 
 package android.uwb.timesync;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.RequiresNoPermission;
 import android.os.RemoteException;
@@ -26,9 +27,7 @@ import android.uwb.UwbManager.AddressType;
 
 import java.util.concurrent.Executor;
 
-/**
- * @hide
- */
+@Hide
 public class TimesyncCallbackListener extends ITimesyncCallbackListener.Stub {
     private static final String TAG = TimesyncCallbackListener.class.getSimpleName();
 
@@ -93,6 +92,7 @@ public class TimesyncCallbackListener extends ITimesyncCallbackListener.Stub {
             }
             try {
                 mAdapter.unregisterTimesyncCallback(this, mMacAddress, mAddressType);
+                mIsRegistered = false;
             } catch (RemoteException e) {
                 Log.e(TAG, "Failed to unregister timesync callback");
                 throw e.rethrowFromSystemServer();

@@ -26,7 +26,9 @@ import android.annotation.NonNull;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.net.MacAddress;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiScanner;
@@ -38,6 +40,7 @@ import android.util.Log;
 
 import androidx.annotation.Nullable;
 
+import com.android.modules.utils.build.SdkLevel;
 import com.android.server.ranging.CapabilitiesProvider;
 import com.android.server.ranging.CapabilitiesProvider.CapabilitiesAdapter;
 import com.android.server.ranging.RangingInjector;
@@ -47,7 +50,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
-
 
 /**
  * Wifi pd capabilities adapter.
@@ -59,7 +61,7 @@ public class WifiPdCapabilitiesAdapter extends CapabilitiesAdapter {
     private final WifiRttManager mWifiRttManager;
     private MacAddress mCachedPdMacAddress = null;
     private final WifiScanner mWifiScanner;
-    private static final String TAG = "WifiPdCapacitiesAdapter";
+    private static final String TAG = "WifiPdCapabilitiesAdapter";
 
     /**
      * Is Wifi PD feature supported boolean.
@@ -67,14 +69,18 @@ public class WifiPdCapabilitiesAdapter extends CapabilitiesAdapter {
      * @param context the context
      * @return the boolean
      */
-    public static boolean isSupported(Context context) {
+    public static boolean isSupported(Context context, RangingInjector injector) {
+        if (!context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_RTT)) {
+            return false;
+        }
         WifiRttManager wifiRttManager = context.getSystemService(WifiRttManager.class);
         try {
-            return RangingInjector.isFlagEnabled("rangingStackUpdates26Q2")
-                    //TODO: check why this fails
-//                    && RangingInjector.isFlagEnabled(
-//                            com.android.wifi.flags.Flags.class, "proximityRanging")
-                    && context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_RTT)
+            return SdkLevel.isAtLeastC()
+                    && RangingInjector.isFlagEnabled("rangingStackUpdates26Q2")
+                    // TODO: check why this fails
+                    //                    && RangingInjector.isFlagEnabled(
+                    //                            com.android.wifi.flags.Flags.class,
+                    // "proximityRanging")
                     && wifiRttManager != null
                     && wifiRttManager.getProximityDetectionCharacteristics() != null;
         } catch (Exception e) {
@@ -84,12 +90,13 @@ public class WifiPdCapabilitiesAdapter extends CapabilitiesAdapter {
 
     public WifiPdCapabilitiesAdapter(
             @NonNull Context context,
-            @NonNull CapabilitiesProvider.TechnologyAvailabilityListener listener
+            @NonNull CapabilitiesProvider.TechnologyAvailabilityListener listener,
+            @NonNull RangingInjector injector
     ) {
         super(listener);
         Objects.requireNonNull(listener);
         mContext = context;
-        if (isSupported(context)) {
+        if (isSupported(context, injector)) {
             mWifiRttManager = context.getSystemService(WifiRttManager.class);
             mWifiManager = context.getSystemService(WifiManager.class);
             mWifiScanner = context.getSystemService(WifiScanner.class);
@@ -100,6 +107,9 @@ public class WifiPdCapabilitiesAdapter extends CapabilitiesAdapter {
                         listener.onAvailabilityChange(getAvailability(),
                                 CapabilitiesProvider.AvailabilityChangedReason.SYSTEM_POLICY);
                     });
+            IntentFilter filter = new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION);
+            filter.addAction(LocationManager.MODE_CHANGED_ACTION);
+            mContext.registerReceiver(mWifiStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             mWifiRttManager = null;
             mWifiManager = null;
@@ -108,10 +118,21 @@ public class WifiPdCapabilitiesAdapter extends CapabilitiesAdapter {
     }
 
     @Override
+    public void shutdown() {
+        if (mWifiRttManager != null) {
+            try {
+                mContext.unregisterReceiver(mWifiStateReceiver);
+            } catch (IllegalArgumentException e) {
+                Log.w(TAG, "Failed to unregister mWifiStateReceiver", e);
+            }
+        }
+    }
+
+    @Override
     public @RangingCapabilities.RangingTechnologyAvailability int getAvailability() {
         if (mWifiRttManager == null) {
             return NOT_SUPPORTED;
-        } else if (mWifiRttManager.isAvailable() && getPrximityDetectionMacAddress() == null) {
+        } else if (mWifiRttManager.isAvailable() && getProximityDetectionMacAddress() == null) {
             return DISABLED_USER_RESTRICTIONS;
         } else if (mWifiRttManager.isAvailable()) {
             return ENABLED;
@@ -158,29 +179,32 @@ public class WifiPdCapabilitiesAdapter extends CapabilitiesAdapter {
                 .setMaxChannelWidth(characteristics.isNtbIstaRoleSupported()
                         ? characteristics.getMaxSupportedPacketWidthNtb()
                         : characteristics.getMaxSupportedPacketWidth80211mcBased())
-                .setProximityDetectionMacAddress(getPrximityDetectionMacAddress())
+                .setProximityDetectionMacAddress(getProximityDetectionMacAddress())
                 .build();
     }
 
-    private MacAddress getPrximityDetectionMacAddress() {
-        if (mCachedPdMacAddress == null) {
+    private MacAddress getProximityDetectionMacAddress() {
+        if (mCachedPdMacAddress == null && mWifiRttManager != null) {
             mCachedPdMacAddress = mWifiRttManager.getProximityDetectionRandomizedMacAddress();
         }
         return mCachedPdMacAddress;
     }
 
-    private final BroadcastReceiver mWifiStateReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            String action = intent.getAction();
-            if (WifiManager.WIFI_STATE_CHANGED_ACTION.equals(action)) {
-                CapabilitiesProvider.TechnologyAvailabilityListener listener =
-                        getAvailabilityListener();
-                if (listener != null) {
-                    listener.onAvailabilityChange(getAvailability(),
-                            CapabilitiesProvider.AvailabilityChangedReason.SYSTEM_POLICY);
+    private final BroadcastReceiver mWifiStateReceiver =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    String action = intent.getAction();
+                    if (WifiManager.WIFI_STATE_CHANGED_ACTION.equals(action)
+                            || LocationManager.MODE_CHANGED_ACTION.equals(action)) {
+                        CapabilitiesProvider.TechnologyAvailabilityListener listener =
+                                getAvailabilityListener();
+                        if (listener != null) {
+                            listener.onAvailabilityChange(
+                                    getAvailability(),
+                                    CapabilitiesProvider.AvailabilityChangedReason.SYSTEM_POLICY);
+                        }
+                    }
                 }
-            }
-        }
-    };
+            };
 }

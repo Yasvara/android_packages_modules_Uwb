@@ -30,9 +30,11 @@
 
     <device name="AndroidDevice">
         <target_preparer class="AndroidInstallAppsDecorator" />
+
     </device>
     <device name="AndroidDevice">
         <target_preparer class="AndroidInstallAppsDecorator" />
+
     </device>
 
     <test class="MoblyAospTest" />

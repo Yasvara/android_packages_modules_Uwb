@@ -22,6 +22,7 @@ import static com.android.server.ranging.common.RangingUtils.InternalReason.INTE
 import static com.android.server.ranging.uwb.UwbConfig.toBackend;
 
 import android.app.AlarmManager;
+import android.app.AppOpsManager;
 import android.content.AttributionSource;
 import android.content.Context;
 import android.os.SystemClock;
@@ -51,6 +52,7 @@ import com.android.ranging.uwb.backend.internal.RangingController;
 import com.android.ranging.uwb.backend.internal.RangingParameters;
 import com.android.ranging.uwb.backend.internal.RangingPosition;
 import com.android.ranging.uwb.backend.internal.RangingSessionCallback;
+import com.android.ranging.uwb.backend.internal.RangingTag;
 import com.android.ranging.uwb.backend.internal.Utils;
 import com.android.ranging.uwb.backend.internal.UwbDevice;
 import com.android.ranging.uwb.backend.internal.UwbHwSwitchHelper;
@@ -64,6 +66,7 @@ import com.android.server.ranging.common.DataNotificationManager;
 import com.android.server.ranging.common.RangingUtils;
 import com.android.server.ranging.common.RangingUtils.InternalReason;
 import com.android.server.ranging.common.StateMachine;
+import com.android.server.ranging.location.LocationAppOpsBlamer;
 import com.android.server.ranging.session.ConfigurationManager;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -87,6 +90,7 @@ public class UwbAdapter implements RangingAdapter {
     private static final String TAG = UwbAdapter.class.getSimpleName();
     private static final int DL_TDOA_BG_TIMEOUT_MILLIS = 120_000;
     private final Context mContext;
+    private final RangingTechnology mTechnology;
     private final RangingInjector mRangingInjector;
     private final com.android.ranging.uwb.backend.internal.RangingDevice mUwbClient;
     private final ListeningExecutorService mExecutorService;
@@ -112,6 +116,7 @@ public class UwbAdapter implements RangingAdapter {
     private final AlarmManager mAlarmManager;
 
     private AlarmManager.OnAlarmListener mDlTdoaTimeoutListener;
+    private LocationAppOpsBlamer mAppOpsBlamer;
 
     public UwbAdapter(
             @NonNull Context context,
@@ -119,10 +124,26 @@ public class UwbAdapter implements RangingAdapter {
             AttributionSource attributionSource,
             @NonNull ListeningExecutorService executor,
             @NonNull Object lock,
-            @RangingPreference.DeviceRole int role
-    ) {
-        this(context, injector, attributionSource, executor, lock,
-                getBackendDevice(context, executor, role));
+            @RangingPreference.DeviceRole int role) {
+        this(context, injector, attributionSource, executor, lock, role, RangingTechnology.UWB);
+    }
+
+    public UwbAdapter(
+            @NonNull Context context,
+            RangingInjector injector,
+            AttributionSource attributionSource,
+            @NonNull ListeningExecutorService executor,
+            @NonNull Object lock,
+            @RangingPreference.DeviceRole int role,
+            RangingTechnology technology) {
+        this(
+                context,
+                injector,
+                attributionSource,
+                executor,
+                lock,
+                getBackendDevice(context, executor, role),
+                technology);
     }
 
     private static com.android.ranging.uwb.backend.internal.RangingDevice getBackendDevice(
@@ -141,7 +162,6 @@ public class UwbAdapter implements RangingAdapter {
         }
     }
 
-    /** Injectable constructor for testing. */
     @VisibleForTesting
     public UwbAdapter(
             @NonNull Context context,
@@ -151,10 +171,31 @@ public class UwbAdapter implements RangingAdapter {
             @NonNull Object lock,
             @NonNull com.android.ranging.uwb.backend.internal.RangingDevice uwbClient
     ) {
-        if (!RangingTechnology.UWB.isSupported(context)) {
-            throw new IllegalArgumentException("UWB system feature not found.");
+        this(
+                context,
+                injector,
+                attributionSource,
+                executor,
+                lock,
+                uwbClient,
+                RangingTechnology.UWB);
+    }
+
+    /** Injectable constructor for testing. */
+    @VisibleForTesting
+    public UwbAdapter(
+            @NonNull Context context,
+            RangingInjector injector,
+            AttributionSource attributionSource,
+            @NonNull ListeningExecutorService executor,
+            @NonNull Object lock,
+            @NonNull com.android.ranging.uwb.backend.internal.RangingDevice uwbClient,
+            RangingTechnology technology) {
+        if (!technology.isSupported(context, injector)) {
+            throw new IllegalArgumentException(technology.name() + " system feature not found.");
         }
         mContext = context;
+        mTechnology = technology;
         mRangingInjector = injector;
         mStateMachine = new StateMachine<>(State.STOPPED, lock);
         mLock = lock;
@@ -185,7 +226,7 @@ public class UwbAdapter implements RangingAdapter {
 
     @Override
     public @NonNull RangingTechnology getTechnology() {
-        return RangingTechnology.UWB;
+        return mTechnology;
     }
 
     /**
@@ -250,6 +291,18 @@ public class UwbAdapter implements RangingAdapter {
             }
         } else if (config instanceof DlTdoaConfig dlTdoaConfig) {
             mIsDlTdoaSession = true;
+            if (RangingInjector.isFlagEnabled("rangingStackUpdates26Q2")
+                    && mNonPrivilegedAttributionSource != null) {
+                mAppOpsBlamer =
+                        new LocationAppOpsBlamer(
+                                mContext.getSystemService(AppOpsManager.class),
+                                mNonPrivilegedAttributionSource);
+                if (!mAppOpsBlamer.startBlame()) {
+                    Log.w(TAG, "Failed to start location AppOps blame.");
+                    closeForReason(InternalReason.SYSTEM_POLICY);
+                    return;
+                }
+            }
             if (mNonPrivilegedAttributionSource != null
                     && !mRangingInjector.isForegroundAppOrService(
                             mNonPrivilegedAttributionSource.getUid(),
@@ -257,6 +310,18 @@ public class UwbAdapter implements RangingAdapter {
                 if (!mIsBackgroundRangingSupported) {
                     Log.w(TAG, "Background ranging is not supported");
                     closeForReason(InternalReason.BACKGROUND_RANGING_POLICY);
+                    return;
+                }
+                try {
+                    mRangingInjector.enforceBackgroundLocationPermissionForPreflight(
+                            mNonPrivilegedAttributionSource);
+                } catch (SecurityException e) {
+                    Log.e(
+                            TAG,
+                            "ACCESS_BACKGROUND_LOCATION permission is missing "
+                                    + "for DL-TDoA background start",
+                            e);
+                    closeForReason(InternalReason.SYSTEM_POLICY);
                     return;
                 }
                 Log.e(TAG, "Starting Dl-tdoa ranging session in background, timing out in "
@@ -354,9 +419,38 @@ public class UwbAdapter implements RangingAdapter {
     }
 
     @Override
+    public void updateRangingRoundsDtTag(byte[] rangingRoundIndexes) {
+        Log.i(TAG, "Update ranging rounds DT Tag called");
+        if (mUwbClient instanceof RangingTag tag) {
+            tag.updateRangingRounds(rangingRoundIndexes);
+        }
+    }
+
+    @Override
     public void appMovedToBackground() {
-        if (mNonPrivilegedAttributionSource != null && mDataNotificationManager != null
-                && !mIsDlTdoaSession) {
+        if (mIsDlTdoaSession) {
+            if (mNonPrivilegedAttributionSource != null) {
+                try {
+                    mRangingInjector.enforceBackgroundLocationPermissionForPreflight(
+                            mNonPrivilegedAttributionSource);
+                } catch (SecurityException e) {
+                    Log.e(
+                            TAG,
+                            "ACCESS_BACKGROUND_LOCATION permission is missing "
+                                    + "for DL-TDoA background session",
+                            e);
+                    stop();
+                    closeForReason(InternalReason.SYSTEM_POLICY);
+                    return;
+                }
+                Log.e(
+                        TAG,
+                        "Dl-tdoa ranging session moved to background, timing out in "
+                                + (DL_TDOA_BG_TIMEOUT_MILLIS / 1000)
+                                + " seconds");
+                setDlTdoaBackgroundSessionTimeout();
+            }
+        } else if (mNonPrivilegedAttributionSource != null && mDataNotificationManager != null) {
             mDataNotificationManager.updateConfigAppMovedToBackground();
             var unused = Futures.submit(
                     () -> mUwbClient.reconfigureRangeDataNtfConfig(
@@ -428,11 +522,13 @@ public class UwbAdapter implements RangingAdapter {
 
         @Override
         public void onRangingResult(UwbDevice peer, RangingPosition position) {
-            RangingData.Builder dataBuilder = new RangingData.Builder()
-                    .setRangingTechnology((int) RangingTechnology.UWB.getValue())
-                    .setDistance(convertMeasurement(position.getDistance()))
-                    .setTimestampMillis(RangingUtils.convertNanosToMillis(
-                            position.getElapsedRealtimeNanos()));
+            RangingData.Builder dataBuilder =
+                    new RangingData.Builder()
+                            .setRangingTechnology((int) mTechnology.getValue())
+                            .setDistance(convertMeasurement(position.getDistance()))
+                            .setTimestampMillis(
+                                    RangingUtils.convertNanosToMillis(
+                                            position.getElapsedRealtimeNanos()));
 
             if (position.getAzimuth() != null) {
                 dataBuilder.setAzimuth(convertMeasurement(position.getAzimuth()));
@@ -500,7 +596,28 @@ public class UwbAdapter implements RangingAdapter {
                 if (mStateMachine.getState() == State.STARTED) {
                     RangingDevice anchorDevice = convertPeerDevice(anchor);
                     if (anchorDevice != null) {
+                        if (mAppOpsBlamer != null && !mAppOpsBlamer.noteBlame()) {
+                            Log.w(
+                                    TAG,
+                                    "Failed to note location AppOps blame for DL-TDoA results, "
+                                            + "closing session");
+                            stop();
+                            closeForReason(InternalReason.SYSTEM_POLICY);
+                            return;
+                        }
                         mCallbacks.onDlTdoaRangingResult(anchorDevice, dlTdoaMeasurement);
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void onRangingRoundsUpdateDtTagStatus(UwbDevice device, int status,
+                byte[] rangingRoundIndexes) {
+            synchronized (mLock) {
+                if (mStateMachine.getState() == State.STARTED) {
+                    if (status == Utils.STATUS_OK) {
+                        mCallbacks.onRangingRoundsUpdateDtTagStatus(rangingRoundIndexes);
                     }
                 }
             }
@@ -585,7 +702,8 @@ public class UwbAdapter implements RangingAdapter {
             return new DlTdoaMeasurement.Wgs84Location(
                     wgs84Location.getLatitude(),
                     wgs84Location.getLongitude(),
-                    wgs84Location.getAltitude());
+                    wgs84Location.getAltitude(),
+                    wgs84Location.hasAltitude());
         }
 
         private static @Nullable DlTdoaMeasurement.RelativeLocation convertRelativeLocation(
@@ -596,7 +714,8 @@ public class UwbAdapter implements RangingAdapter {
             return new DlTdoaMeasurement.RelativeLocation(
                     relativeLocation.getX(),
                     relativeLocation.getY(),
-                    relativeLocation.getZ());
+                    relativeLocation.getZ(),
+                    relativeLocation.hasZ());
         }
 
         private static @Nullable DlTdoaMeasurement.ZElementExtension convertZElementExtension(
@@ -620,6 +739,16 @@ public class UwbAdapter implements RangingAdapter {
                     );
         }
 
+        private static @Nullable DlTdoaMeasurement.FloorElevation convertFloorElevation(
+                @Nullable UwbAnchorLocation.UwbFloorElevation floorElevation) {
+            if (floorElevation == null) {
+                return null;
+            }
+            return new DlTdoaMeasurement.FloorElevation(
+                    floorElevation.getFloorNumber(),
+                    floorElevation.getHeightAboveFloor());
+        }
+
         private static @DlTdoaMeasurement.AnchorLocation.CoordinateType int
                 convertCoordinateType(int coordinateType) {
             return switch (coordinateType) {
@@ -637,6 +766,10 @@ public class UwbAdapter implements RangingAdapter {
                         DlTdoaMeasurement
                                 .AnchorLocation
                                         .COORDINATE_RELATIVE_WITH_Z_GRAVITY_ALIGNED_PLUS_Z_ELEMENT;
+                case UwbAnchorLocation.COORDINATE_WGS84_WITH_FLOOR_ELEVATION ->
+                        DlTdoaMeasurement.AnchorLocation.COORDINATE_WGS84_WITH_FLOOR_ELEVATION;
+                case UwbAnchorLocation.COORDINATE_RELATIVE_WITH_FLOOR_ELEVATION ->
+                        DlTdoaMeasurement.AnchorLocation.COORDINATE_RELATIVE_WITH_FLOOR_ELEVATION;
                 default -> DlTdoaMeasurement.AnchorLocation.COORDINATE_UNKNOWN;
             };
         }
@@ -659,7 +792,8 @@ public class UwbAdapter implements RangingAdapter {
                     location.getRawBytes(),
                     convertWgs84Location(location.getWgs84Location()),
                     convertRelativeLocation(location.getRelativeLocation()),
-                    convertZElementExtension(location.getZElementExtension()));
+                    convertZElementExtension(location.getZElementExtension()),
+                    convertFloorElevation(location.getFloorElevation()));
         }
 
         private static DlTdoaMeasurement convertDlTdoaMeasurement(
@@ -720,6 +854,10 @@ public class UwbAdapter implements RangingAdapter {
                 mCallbacks.onStopped(ImmutableSet.copyOf(mPeers.keySet()), reason);
             }
             mCallbacks.onClosed(reason);
+            if (mAppOpsBlamer != null) {
+                mAppOpsBlamer.finishBlame();
+                mAppOpsBlamer = null;
+            }
             clear();
         }
     }

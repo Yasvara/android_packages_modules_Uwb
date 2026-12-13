@@ -20,6 +20,7 @@ import static android.annotation.RestrictedForEnvironment.ENVIRONMENT_SDK_RUNTIM
 
 import android.annotation.CallbackExecutor;
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -38,7 +39,6 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.Objects;
 import java.util.concurrent.Executor;
-
 
 /**
  * This class provides a way to perform ranging operations such as querying the
@@ -63,22 +63,22 @@ public final class RangingManager {
 
     private final RangingSessionManager mRangingSessionManager;
 
-    /**
-     * The interface Ranging technology.
-     *
-     * @hide
-     */
+    /** The interface Ranging technology. */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @Target({ElementType.TYPE_USE})
     @IntDef({
-            UWB,
-            BLE_CS,
-            WIFI_NAN_RTT,
-            BLE_RSSI,
-            WIFI_STA_RTT,
-            WIFI_PD,
+        UWB,
+        BLE_CS,
+        WIFI_NAN_RTT,
+        BLE_RSSI,
+        WIFI_STA_RTT,
+        WIFI_PD,
+        LOCATION,
+        UWB_4AB_NB_MMS,
     })
     public @interface RangingTechnology {}
+
     /**
      * Ultra-Wideband (UWB) technology.
      */
@@ -102,7 +102,6 @@ public final class RangingManager {
     /**
      * WiFi Round Trip Time (WiFi-STA-AP-RTT 8011.mc) technology.
      */
-    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_25Q4)
     public static final int WIFI_STA_RTT = 4;
 
     /**
@@ -112,8 +111,21 @@ public final class RangingManager {
     public static final int WIFI_PD = 5;
 
     /**
-     * @hide
+     * Fused Location Provider (FLP) location-based ranging technology.
+     *
+     * <p>Requires {@code android.Manifest.permission.ACCESS_FINE_LOCATION} permission. If location
+     * ranging is initiated or active while the calling application is in the background, {@code
+     * android.Manifest.permission.ACCESS_BACKGROUND_LOCATION} is also required; otherwise, location
+     * updates will be dynamically paused in the background.
      */
+    @FlaggedApi(Flags.FLAG_RANGING_LOCATION_ENABLED)
+    public static final int LOCATION = 6;
+
+    /** IEEE 802.15.4abNbMms Narrow-Band Assisted UWB technology. */
+    @FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    public static final int UWB_4AB_NB_MMS = 7;
+
+    @Hide
     public RangingManager(@NonNull Context context, @NonNull IRangingAdapter adapter) {
         mContext = context;
         mRangingAdapter = adapter;

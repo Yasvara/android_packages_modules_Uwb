@@ -44,6 +44,7 @@ import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyByte;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -51,6 +52,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -68,6 +70,7 @@ import android.os.PowerManager;
 import android.os.RemoteException;
 import android.os.test.TestLooper;
 import android.platform.test.annotations.Presubmit;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.util.Pair;
 import android.uwb.AdapterState;
 import android.uwb.IOnUwbActivityEnergyInfoListener;
@@ -77,6 +80,7 @@ import android.uwb.IUwbRangingCallbacks;
 import android.uwb.IUwbVendorUciCallback;
 import android.uwb.LogicalLinkConnectionParams;
 import android.uwb.LogicalLinkCreationParams;
+import android.uwb.RangingChangeReason;
 import android.uwb.SessionHandle;
 import android.uwb.StateChangeReason;
 import android.uwb.UwbAddress;
@@ -118,6 +122,7 @@ import com.google.uwb.support.fira.FiraSpecificationParams;
 import com.google.uwb.support.fira.FiraSuspendRangingParams;
 import com.google.uwb.support.generic.GenericParams;
 import com.google.uwb.support.generic.GenericSpecificationParams;
+import com.google.uwb.support.oemextension.DeviceStatus;
 import com.google.uwb.support.radar.RadarOpenSessionParams;
 import com.google.uwb.support.radar.RadarParams;
 import com.google.uwb.support.rftest.RfTestOpenSessionParams;
@@ -130,6 +135,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
@@ -155,6 +161,8 @@ import java.util.concurrent.FutureTask;
 @SmallTest
 @Presubmit
 public class UwbServiceCoreTest {
+    @Rule
+    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule
     public TemporaryFolder mTempFolder = TemporaryFolder.builder().build();
 
@@ -391,9 +399,9 @@ public class UwbServiceCoreTest {
         PersistableBundle specifications = mUwbServiceCore.getSpecificationInfo(
                 TEST_DEFAULT_CHIP_ID);
         assertThat(specifications).isEqualTo(genericSpecificationBundle);
-        verify(mUwbConfigurationManager)
-                .getCapsInfo(eq(GenericParams.PROTOCOL_NAME), any(),
-                                eq(TEST_DEFAULT_CHIP_ID), any());
+        verify(mUwbConfigurationManager, atLeastOnce())
+                .getCapsInfo(
+                        eq(GenericParams.PROTOCOL_NAME), any(), eq(TEST_DEFAULT_CHIP_ID), any());
 
         assertThat(mUwbServiceCore.getCachedSpecificationParams(TEST_DEFAULT_CHIP_ID)).isEqualTo(
                 genericSpecificationParams);
@@ -923,6 +931,13 @@ public class UwbServiceCoreTest {
 
         verify(cb).onAdapterStateChanged(UwbManager.AdapterStateCallback.STATE_ENABLED_INACTIVE,
                 StateChangeReason.SYSTEM_POLICY);
+        verify(mNativeUwbManager).clearCapsInfoCache();
+    }
+
+    @Test
+    public void testOnCountryCodeChanged_clearsCapsInfoCache() throws Exception {
+        mUwbServiceCore.onCountryCodeChanged(STATUS_CODE_OK, VALID_COUNTRY_CODE);
+        verify(mNativeUwbManager).clearCapsInfoCache();
     }
 
     @Test
@@ -967,6 +982,30 @@ public class UwbServiceCoreTest {
         mUwbServiceCore.onCountryCodeChanged(STATUS_CODE_OK, "00");
         verify(cb).onAdapterStateChanged(UwbManager.AdapterStateCallback.STATE_DISABLED,
                 StateChangeReason.SYSTEM_REGULATION);
+    }
+
+    @Test
+    public void testNotifyAdapterState_exceptionInCallbackDoesNotBlockSubsequentCallbacks()
+            throws Exception {
+        IUwbAdapterStateCallbacks cb1 = mock(IUwbAdapterStateCallbacks.class);
+        IUwbAdapterStateCallbacks cb2 = mock(IUwbAdapterStateCallbacks.class);
+        when(cb1.asBinder()).thenReturn(mock(IBinder.class));
+        when(cb2.asBinder()).thenReturn(mock(IBinder.class));
+
+        mUwbServiceCore.registerAdapterStateCallbacks(cb1);
+        mUwbServiceCore.registerAdapterStateCallbacks(cb2);
+        clearInvocations(cb1, cb2);
+
+        doThrow(new RuntimeException("Simulated exception")).when(cb1)
+                .onAdapterStateChanged(anyInt(), anyInt());
+
+        mUwbServiceCore.notifyAdapterState(
+                AdapterState.STATE_ENABLED_INACTIVE, StateChangeReason.SYSTEM_POLICY);
+
+        verify(cb1).onAdapterStateChanged(
+                AdapterState.STATE_ENABLED_INACTIVE, StateChangeReason.SYSTEM_POLICY);
+        verify(cb2).onAdapterStateChanged(
+                AdapterState.STATE_ENABLED_INACTIVE, StateChangeReason.SYSTEM_POLICY);
     }
 
     @Test
@@ -1155,6 +1194,7 @@ public class UwbServiceCoreTest {
         verify(cb, times(2)).onAdapterStateChanged(
                 UwbManager.AdapterStateCallback.STATE_ENABLED_INACTIVE,
                 StateChangeReason.SYSTEM_POLICY);
+        verify(mNativeUwbManager, atLeastOnce()).clearCapsInfoCache();
         verifyNoMoreInteractions(cb, mNativeUwbManager);
         assertThat(mUwbServiceCore.getAdapterState()).isEqualTo(AdapterState.STATE_DISABLED);
     }
@@ -2043,6 +2083,65 @@ public class UwbServiceCoreTest {
     }
 
     @Test
+    public void testDeviceStatusNotificationDuringInitializationIsSuppressed() throws Exception {
+        IUwbAdapterStateCallbacks cb = mock(IUwbAdapterStateCallbacks.class);
+        when(cb.asBinder()).thenReturn(mock(IBinder.class));
+        mUwbServiceCore.registerAdapterStateCallbacks(cb);
+        verify(cb).onAdapterStateChanged(UwbManager.AdapterStateCallback.STATE_DISABLED,
+                StateChangeReason.UNKNOWN);
+        clearInvocations(cb);
+
+        final boolean[] earlyNotificationReceived = {false};
+
+        doAnswer(invocation -> {
+            mUwbServiceCore.onDeviceStatusNotificationReceived(
+                    UwbUciConstants.DEVICE_STATE_READY, TEST_DEFAULT_CHIP_ID);
+            try {
+                verify(cb).onAdapterStateChanged(anyInt(), anyInt());
+                earlyNotificationReceived[0] = true;
+            } catch (AssertionError e) {
+                // Suppressed successfully
+            }
+            return UWB_DEVICE_INFO_RESPONSE_MAP;
+        }).when(mNativeUwbManager).doInitialize();
+
+        doAnswer(invocation -> {
+            mUwbServiceCore.onCountryCodeChanged(STATUS_CODE_OK, VALID_COUNTRY_CODE);
+            return Pair.create(STATUS_CODE_OK, VALID_COUNTRY_CODE);
+        }).when(mUwbCountryCode).setCountryCode(anyBoolean());
+        when(mUwbCountryCode.getCountryCode()).thenReturn(VALID_COUNTRY_CODE);
+
+        mUwbServiceCore.setEnabled(true);
+        mTestLooper.dispatchAll();
+
+        assertThat(earlyNotificationReceived[0]).isFalse();
+        verify(cb, atLeastOnce()).onAdapterStateChanged(
+                UwbManager.AdapterStateCallback.STATE_ENABLED_INACTIVE,
+                StateChangeReason.SYSTEM_POLICY);
+    }
+
+    @Test
+    public void testEnable_throwsException_resetsDeviceStateToError() throws Exception {
+        IUwbOemExtensionCallback oemExtensionCb = mock(IUwbOemExtensionCallback.class);
+        mUwbServiceCore.registerOemExtensionCallback(oemExtensionCb);
+        clearInvocations(oemExtensionCb);
+
+        when(mNativeUwbManager.doInitialize()).thenThrow(
+                new RuntimeException("Injected initialization failure"));
+
+        mUwbServiceCore.setEnabled(true);
+        mTestLooper.dispatchAll();
+
+        ArgumentCaptor<PersistableBundle> bundleCaptor = ArgumentCaptor.forClass(
+            PersistableBundle.class);
+        verify(oemExtensionCb, atLeastOnce()).onDeviceStatusNotificationReceived(
+            bundleCaptor.capture());
+        DeviceStatus status = DeviceStatus.fromBundle(bundleCaptor.getValue());
+        assertThat(status.getDeviceState()).isEqualTo(UwbUciConstants.DEVICE_STATE_ERROR);
+    }
+
+
+    @Test
     public void testRangingRoundsUpdateDtTag() throws Exception {
         enableUwbWithCountryCodeChangedCallback();
 
@@ -2342,5 +2441,57 @@ public class UwbServiceCoreTest {
                 eq(UwbManager.AdapterStateCallback.STATE_ENABLED_HW_IDLE),
                 anyInt());
         assertThat(mUwbServiceCore.getAdapterState()).isEqualTo(AdapterState.STATE_ENABLED_HW_IDLE);
+    }
+
+    @Test
+    public void testSetUciPassthroughMode_success() {
+        mSetFlagsRule.enableFlags(Flags.FLAG_UCI_PASSTHROUGH_MODE);
+        when(mNativeUwbManager.setUciPassthroughMode(true, TEST_DEFAULT_CHIP_ID))
+                .thenReturn((byte) UwbUciConstants.STATUS_CODE_OK);
+
+        assertThat(mUwbServiceCore.setUciPassthroughMode(true, TEST_DEFAULT_CHIP_ID)).isTrue();
+        verify(mNativeUwbManager).setUciPassthroughMode(true, TEST_DEFAULT_CHIP_ID);
+    }
+
+    @Test
+    public void testSetUciPassthroughMode_failed() {
+        mSetFlagsRule.enableFlags(Flags.FLAG_UCI_PASSTHROUGH_MODE);
+        when(mNativeUwbManager.setUciPassthroughMode(true, TEST_DEFAULT_CHIP_ID))
+                .thenReturn((byte) UwbUciConstants.STATUS_CODE_FAILED);
+
+        assertThat(mUwbServiceCore.setUciPassthroughMode(true, TEST_DEFAULT_CHIP_ID)).isFalse();
+        verify(mNativeUwbManager).setUciPassthroughMode(true, TEST_DEFAULT_CHIP_ID);
+    }
+
+    @Test
+    public void testSetUciPassthroughMode_flagDisabled() {
+        mSetFlagsRule.disableFlags(Flags.FLAG_UCI_PASSTHROUGH_MODE);
+
+        assertThat(mUwbServiceCore.setUciPassthroughMode(true, TEST_DEFAULT_CHIP_ID)).isFalse();
+        verify(mNativeUwbManager, never()).setUciPassthroughMode(anyBoolean(), anyString());
+    }
+
+    @Test
+    public void testOpenRanging_RejectedWhenPassthroughModeEnabled() throws Exception {
+        mSetFlagsRule.enableFlags(Flags.FLAG_UCI_PASSTHROUGH_MODE);
+        enableUwbWithCountryCodeChangedCallback();
+        requestHwEnabled(true, TEST_ATTRIBUTION_SOURCE);
+
+        when(mNativeUwbManager.setUciPassthroughMode(true, TEST_DEFAULT_CHIP_ID))
+                .thenReturn((byte) UwbUciConstants.STATUS_CODE_OK);
+        assertThat(mUwbServiceCore.setUciPassthroughMode(true, TEST_DEFAULT_CHIP_ID)).isTrue();
+
+        IUwbRangingCallbacks rangingCallbacks = mock(IUwbRangingCallbacks.class);
+        SessionHandle sessionHandle = mock(SessionHandle.class);
+        PersistableBundle params = mock(PersistableBundle.class);
+
+        mUwbServiceCore.openRanging(
+                TEST_ATTRIBUTION_SOURCE, sessionHandle, rangingCallbacks, params,
+                TEST_DEFAULT_CHIP_ID);
+
+        verify(rangingCallbacks).onRangingOpenFailed(
+                eq(sessionHandle), eq(RangingChangeReason.SYSTEM_POLICY), any());
+        verify(mUwbSessionManager, never()).initSession(
+                any(), any(), anyInt(), anyByte(), any(), any(), any(), any());
     }
 }

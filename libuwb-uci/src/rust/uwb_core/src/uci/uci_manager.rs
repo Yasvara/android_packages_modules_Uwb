@@ -19,7 +19,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use log::{debug, error, info, warn};
 use num_traits::FromPrimitive;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::error::{Error, Result};
 use crate::params::uci_packets::{
@@ -32,7 +32,7 @@ use crate::params::uci_packets::{
     SessionUpdateControllerMulticastResponse, SessionUpdateDtTagRangingRoundsResponse,
     SetAppConfigResponse, UciDataPacket, UciDataPacketHal, UpdateMulticastListAction,
 };
-use crate::params::utils::{bytes_to_u16, bytes_to_u64, bytes_to_u8};
+use crate::params::utils::{bytes_to_u8, bytes_to_u16, bytes_to_u64};
 use crate::params::{FiraLogicalLinkVersion, UCIMajorVersion};
 use crate::uci::command::UciCommand;
 use crate::uci::message::UciMessage;
@@ -44,12 +44,12 @@ use crate::uci::response::UciResponse;
 use crate::uci::timeout_uci_hal::TimeoutUciHal;
 use crate::uci::uci_hal::{UciHal, UciHalPacket};
 use crate::uci::uci_logger::{UciLogger, UciLoggerMode, UciLoggerWrapper};
-use crate::utils::{clean_mpsc_receiver, PinSleep};
+use crate::utils::{PinSleep, clean_mpsc_receiver};
 use pdl_runtime::Packet;
 use std::collections::{HashMap, VecDeque};
 use uwb_uci_packets::{
-    fragment_data_msg_send, ControleePhaseList, ControllerPhaseList, DataPacket, LinkLayerMode,
-    RawUciControlPacket, UciDefragPacket,
+    ControleePhaseList, ControllerPhaseList, DataPacket, LinkLayerMode, RawUciControlPacket,
+    UciDefragPacket, fragment_data_msg_send,
 };
 
 #[cfg(target_os = "android")]
@@ -182,6 +182,9 @@ pub trait UciManager: 'static + Send + Sync + Clone {
         payload: Vec<u8>,
     ) -> Result<RawUciMessage>;
 
+    // Set UCI passthrough mode for raw testing/diagnostics.
+    async fn set_uci_passthrough_mode(&self, enable: bool) -> Result<()>;
+
     // Send a Data packet.
     async fn send_data_packet(
         &self,
@@ -297,12 +300,10 @@ impl UciManagerImpl {
     }
 
     async fn get_session_token(&self, session_id: &SessionId) -> Result<SessionToken> {
-        self.session_id_to_token_map
-            .lock()
-            .await
-            .get(session_id)
-            .ok_or(Error::BadParameters)
-            .copied()
+        let map = self.session_id_to_token_map.lock().await;
+        let res = map.get(session_id).copied();
+        info!("get_session_token: session_id={}, found={:?}", session_id, res);
+        res.ok_or(Error::BadParameters)
     }
 }
 
@@ -396,9 +397,24 @@ impl UciManager for UciManagerImpl {
         &self,
         connect_id: ConnectId,
     ) -> Result<GetLogicalLinkParamResponse> {
-        let cmd = UciCommand::GetLogicalLinkParams {
-            connect_id: self.get_session_token(&connect_id).await?,
+        info!("get_logical_link_params: connect_id={}", connect_id);
+        let token = match self.get_session_token(&connect_id).await {
+            Ok(t) => {
+                info!(
+                    "get_logical_link_params: converted connect_id {} to token {}",
+                    connect_id, t
+                );
+                t
+            }
+            Err(e) => {
+                info!(
+                    "get_logical_link_params: failed to convert connect_id {}: {:?}",
+                    connect_id, e
+                );
+                connect_id
+            }
         };
+        let cmd = UciCommand::GetLogicalLinkParams { connect_id: token };
         match self.send_cmd(UciManagerCmd::SendUciCommand { cmd }).await {
             Ok(UciResponse::GetLogicalLinkParams(resp)) => resp,
             Ok(_) => Err(Error::Unknown),
@@ -582,9 +598,11 @@ impl UciManager for UciManagerImpl {
     }
 
     async fn session_query_max_data_size(&self, connect_id: ConnectId) -> Result<u16> {
-        let cmd = UciCommand::SessionQueryMaxDataSize {
-            connect_id: self.get_session_token(&connect_id).await?,
+        let token = match self.get_session_token(&connect_id).await {
+            Ok(t) => t,
+            Err(_) => connect_id,
         };
+        let cmd = UciCommand::SessionQueryMaxDataSize { connect_id: token };
         match self.send_cmd(UciManagerCmd::SendUciCommand { cmd }).await {
             Ok(UciResponse::SessionQueryMaxDataSize(resp)) => resp,
             Ok(_) => Err(Error::Unknown),
@@ -683,6 +701,14 @@ impl UciManager for UciManagerImpl {
         let cmd = UciCommand::RawUciCmd { mt, gid, oid, payload };
         match self.send_cmd(UciManagerCmd::SendUciCommand { cmd }).await {
             Ok(UciResponse::RawUciCmd(resp)) => resp,
+            Ok(_) => Err(Error::Unknown),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn set_uci_passthrough_mode(&self, enable: bool) -> Result<()> {
+        match self.send_cmd(UciManagerCmd::SetUciPassthroughMode { enable }).await {
+            Ok(UciResponse::SetUciPassthroughMode(resp)) => resp,
             Ok(_) => Err(Error::Unknown),
             Err(e) => Err(e),
         }
@@ -1005,6 +1031,9 @@ struct UciManagerActor<T: UciHal, U: UciLogger> {
     // Fira Logical Link version
     fira_ll_version: u8,
 
+    // Privileged UCI passthrough mode
+    uci_passthrough_mode: bool,
+
     #[cfg(target_os = "android")]
     system_suspend: Option<Strong<dyn ISystemSuspend>>,
     #[cfg(target_os = "android")]
@@ -1050,6 +1079,7 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
             is_multicast_list_ntf_v2_supported: false,
             is_multicast_list_rsp_v2_supported: false,
             fira_ll_version: FIRA_LOGICAL_LINK_VERSION_DEFAULT,
+            uci_passthrough_mode: false,
 
             #[cfg(target_os = "android")]
             system_suspend: None,
@@ -1106,6 +1136,7 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
     }
 
     async fn insert_session_token(&self, session_id: SessionId, session_token: SessionToken) {
+        info!("insert_session_token: session_id={}, session_token={}", session_id, session_token);
         self.session_id_to_token_map.lock().await.insert(session_id, session_token);
     }
 
@@ -1249,6 +1280,11 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
                 self.rf_test_notf_sender = rf_test_notf_sender;
                 let _ = result_sender.send(Ok(UciResponse::SetNotification));
             }
+            UciManagerCmd::SetUciPassthroughMode { enable } => {
+                self.uci_passthrough_mode = enable;
+                let _ = result_sender.send(Ok(UciResponse::SetUciPassthroughMode(Ok(()))));
+            }
+
             UciManagerCmd::OpenHal => {
                 if self.is_hal_opened {
                     warn!("The UCI HAL is already opened, skip.");
@@ -1364,14 +1400,14 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
             }
 
             self.ensure_wakelock();
-            match self.send_uci_command(uci_cmd_retryer.cmd.clone()).await {
-                Ok(_) => {
-                    self.wait_resp_timeout = PinSleep::new(Duration::from_millis(UCI_TIMEOUT_MS));
-                    self.uci_cmd_retryer = Some(uci_cmd_retryer);
-                }
-                Err(e) => {
-                    error!("Uci Cmd send resulted in error:{e}");
-                    uci_cmd_retryer.send_result(Err(e));
+            let cmd = uci_cmd_retryer.cmd.clone();
+            self.wait_resp_timeout = PinSleep::new(Duration::from_millis(UCI_TIMEOUT_MS));
+            self.uci_cmd_retryer = Some(uci_cmd_retryer);
+
+            if let Err(e) = self.send_uci_command(cmd).await {
+                error!("Uci Cmd send resulted in error:{e}");
+                if let Some(retryer) = self.uci_cmd_retryer.take() {
+                    retryer.send_result(Err(e));
                 }
             }
         }
@@ -1534,6 +1570,37 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
             UciDefragPacket::Control(packet) => {
                 self.logger.log_uci_response_or_notification(&packet);
 
+                let rx_gid: u32 = packet.group_id().into();
+                let rx_oid: u32 = packet.opcode() as u32;
+
+                if self.uci_passthrough_mode {
+                    match packet.message_type() {
+                        MessageType::Response => {
+                            let resp = UciResponse::RawUciCmd(Ok(RawUciMessage {
+                                gid: rx_gid,
+                                oid: rx_oid,
+                                payload: packet.to_raw_payload(),
+                            }));
+                            let (tx_gid, tx_oid) = match self.last_raw_cmd.clone() {
+                                Some(cmd) => (cmd.gid.into(), cmd.oid.into()),
+                                None => (rx_gid, rx_oid),
+                            };
+                            self.handle_response(tx_gid, tx_oid, resp).await;
+                            self.last_raw_cmd = None;
+                        }
+                        MessageType::Notification => {
+                            let raw_msg = RawUciMessage {
+                                gid: rx_gid,
+                                oid: rx_oid,
+                                payload: packet.to_raw_payload(),
+                            };
+                            let _ = self.vendor_notf_sender.send(raw_msg);
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+
                 // Use a safe value of Fira 1.x as the UWBS UCI version.
                 let uci_fira_major_version = self.get_uwbs_uci_major_version().unwrap_or(1);
                 match (
@@ -1548,7 +1615,7 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
                     .try_into()
                 {
                     Ok(UciMessage::Response(resp)) => {
-                        self.handle_response(resp).await;
+                        self.handle_response(rx_gid, rx_oid, resp).await;
                     }
                     Ok(UciMessage::Notification(notf)) => {
                         self.handle_notification(notf).await;
@@ -1558,6 +1625,7 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
                     }
                 }
             }
+
             UciDefragPacket::Data(packet) => {
                 self.logger.log_uci_data(&packet);
                 self.handle_data_rcv(packet).await;
@@ -1565,12 +1633,18 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
             UciDefragPacket::Raw(result, raw_uci_control_packet) => {
                 // Handle response to raw UCI cmd. We want to send it back as
                 // raw UCI message instead of standard response message.
+                let rx_gid: u32 = raw_uci_control_packet.gid.into();
+                let rx_oid: u32 = raw_uci_control_packet.oid.into();
+                let (tx_gid, tx_oid) = match self.last_raw_cmd.clone() {
+                    Some(cmd) => (cmd.gid.into(), cmd.oid.into()),
+                    None => (rx_gid, rx_oid),
+                };
                 let resp = match result {
                     Ok(()) => {
                         // We should receive only a valid UCI response packet here.
                         UciResponse::RawUciCmd(Ok(RawUciMessage {
-                            gid: raw_uci_control_packet.gid.into(),
-                            oid: raw_uci_control_packet.oid.into(),
+                            gid: rx_gid,
+                            oid: rx_oid,
                             payload: raw_uci_control_packet.payload,
                         }))
                     }
@@ -1578,29 +1652,55 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
                     // lib.rs and defined in the PDL uci_packets.rs) and the uwb_core::Error enums.
                     Err(_) => UciResponse::RawUciCmd(Err(Error::Unknown)),
                 };
-                self.handle_response(resp).await;
+                self.handle_response(tx_gid, tx_oid, resp).await;
                 self.last_raw_cmd = None;
             }
         }
     }
 
-    async fn handle_response(&mut self, resp: UciResponse) {
+    async fn handle_response(&mut self, rx_gid: u32, rx_oid: u32, resp: UciResponse) {
         if resp.need_retry() {
             self.retry_uci_cmd().await;
             return;
         }
 
         if let Err(_e) = self.store_session_token_if_init_resp(&resp).await {
-            error!("Session init response received without a sesson id stored! Something has gone badly wrong: {resp:?}");
+            error!(
+                "Session init response received without a sesson id stored! Something has gone badly wrong: {resp:?}"
+            );
             return;
         }
         self.store_if_uwbs_device_info(&resp);
         self.store_if_uwbs_caps_info(&resp);
 
-        if let Some(uci_cmd_retryer) = self.uci_cmd_retryer.take() {
-            uci_cmd_retryer.send_result(Ok(resp));
-        } else {
-            warn!("Received an UCI response unexpectedly: {resp:?}");
+        match self.uci_cmd_retryer.take() {
+            Some(uci_cmd_retryer) => {
+                let is_expected = match std::convert::TryInto::<
+                    crate::params::uci_packets::UciControlPacket,
+                >::try_into(uci_cmd_retryer.cmd.clone())
+                {
+                    Ok(cmd_packet) => {
+                        let tx_gid: u32 = cmd_packet.group_id().into();
+                        let tx_oid: u32 = cmd_packet.opcode() as u32;
+                        tx_gid == rx_gid && tx_oid == rx_oid
+                    }
+                    Err(_) => false, // fallback
+                };
+                if is_expected {
+                    uci_cmd_retryer.send_result(Ok(resp));
+                } else {
+                    log::debug!(
+                        "Received mismatched response GID/OID! Expected: {:?}, received GID: {}, OID: {}",
+                        uci_cmd_retryer.cmd,
+                        rx_gid,
+                        rx_oid
+                    );
+                    self.uci_cmd_retryer = Some(uci_cmd_retryer);
+                }
+            }
+            _ => {
+                warn!("Received an UCI response unexpectedly: {resp:?}");
+            }
         }
     }
 
@@ -1634,7 +1734,9 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
                     {
                         Ok(session_notf) => session_notf,
                         Err(e) => {
-                            error!("Failed to find corresponding session id, discarding session notification {orig_session_notf:?}: {e:?}");
+                            error!(
+                                "Failed to find corresponding session id, discarding session notification {orig_session_notf:?}: {e:?}"
+                            );
                             return;
                         }
                     }
@@ -1685,11 +1787,15 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
                         max_sdu_size_len: _,
                         max_sdu_size_value: _,
                     } => {
-                        if status == CreateLogicalLinkNtfStatusCode::UciLogicalLinkStatusAccepted {
+                        if status == CreateLogicalLinkNtfStatusCode::UciLogicalLinkStatusAccepted
+                            || status == CreateLogicalLinkNtfStatusCode::UciLogicalLinkStatusConnectionOrientedConnected
+                        {
                             self.data_credit_map
                                 .insert(connect_id, CreditAvailability::CreditAvailable);
                             self.data_packet_fragments_map.insert(connect_id, VecDeque::new());
                             self.insert_session_token(connect_id, connect_id).await;
+                        } else {
+                            debug!("CreateLogicalLink notification status {:?} ignored", status);
                         }
                     }
                     SessionNotification::LogicalLinkUwbsClose { connect_id, status: _ } => {
@@ -1924,6 +2030,7 @@ impl<T: UciHal, U: UciLogger> UciManagerActor<T, U> {
         self.is_hal_opened = false;
         self.packet_receiver = mpsc::unbounded_channel().1;
         self.last_raw_cmd = None;
+        self.uci_passthrough_mode = false;
     }
 
     fn is_waiting_resp(&self) -> bool {
@@ -2056,7 +2163,11 @@ enum UciManagerCmd {
     SetRfTestNotificationSender {
         rf_test_notf_sender: mpsc::UnboundedSender<RfTestNotification>,
     },
+    SetUciPassthroughMode {
+        enable: bool,
+    },
     OpenHal,
+
     CloseHal {
         force: bool,
     },
@@ -2072,28 +2183,27 @@ enum UciManagerCmd {
 mod tests {
     use super::*;
 
+    use std::future::Future;
+
+    use bytes::{BufMut, BytesMut};
     use pdl_runtime::Packet;
-    use tokio::macros::support::Future;
     use uwb_uci_packets::{
-        Controlee_V2_0_16_Byte_Version, Controlee_V2_0_32_Byte_Version, SessionGetCountCmd,
-        SessionGetCountRsp,
+        Controlee_V2_0_16_Byte_Version, Controlee_V2_0_32_Byte_Version, ControleeStatusV2,
+        SessionGetCountCmd, SessionGetCountRsp, SessionUpdateControllerMulticastListRspV1Payload,
+        SessionUpdateControllerMulticastListRspV2Payload,
     };
 
+    use crate::params::UwbAddress;
     use crate::params::uci_packets::{
         AppConfigStatus, AppConfigTlvType, BitsPerSample, CapTlvType, Controlee, DataRcvStatusCode,
         DataTransferNtfStatusCode, RadarDataType, RfTestConfigTlvType, StatusCode,
     };
-    use crate::params::UwbAddress;
     use crate::uci::mock_uci_hal::MockUciHal;
     use crate::uci::mock_uci_logger::{MockUciLogger, UciLogEvent};
     use crate::uci::notification::CoreNotification;
     use crate::uci::notification::RadarSweepData;
     use crate::uci::uci_logger::NopUciLogger;
     use crate::utils::init_test_logging;
-    use bytes::{BufMut, BytesMut};
-    use uwb_uci_packets::ControleeStatusV2;
-    use uwb_uci_packets::SessionUpdateControllerMulticastListRspV1Payload;
-    use uwb_uci_packets::SessionUpdateControllerMulticastListRspV2Payload;
 
     fn into_uci_hal_packets<
         E: std::fmt::Debug,
@@ -2589,6 +2699,48 @@ mod tests {
         )
         .await;
         assert!(mock_hal.wait_expected_calls_done().await);
+    }
+
+    #[tokio::test]
+    async fn test_session_init_unsolicited_response_ignored() {
+        let session_id = 0x123;
+        let session_type = SessionType::FiraRangingSession;
+        init_test_logging();
+
+        let mut hal = MockUciHal::new();
+        setup_hal_for_open(&mut hal);
+
+        // When session init is sent, pretend HAL returns some unsolicited response FIRST, then the successful one.
+        let cmd = UciCommand::SessionInit { session_id, session_type };
+        let unsolicited_resp = into_uci_hal_packets(uwb_uci_packets::GetCapsInfoRsp {
+            status: uwb_uci_packets::StatusCode::UciStatusOk,
+            tlvs: vec![],
+        });
+        let correct_resp = into_uci_hal_packets(uwb_uci_packets::SessionInitRsp {
+            status: uwb_uci_packets::StatusCode::UciStatusOk,
+        });
+        let mut notf = into_uci_hal_packets(uwb_uci_packets::SessionStatusNtf {
+            session_token: session_id,
+            session_state: uwb_uci_packets::SessionState::SessionStateInit,
+            reason_code: uwb_uci_packets::ReasonCode::StateChangeWithSessionManagementCommands
+                .into(),
+        });
+
+        let mut resp_packets = unsolicited_resp;
+        resp_packets.extend(correct_resp);
+        resp_packets.append(&mut notf);
+
+        hal.expected_send_command(cmd, resp_packets, Ok(()));
+        hal.expected_notify_session_initialized(session_id, Ok(()));
+
+        let uci_manager =
+            UciManagerImpl::new(hal.clone(), NopUciLogger::default(), UciLoggerMode::Disabled);
+        let result = uci_manager.open_hal().await;
+        assert!(result.is_ok());
+
+        let result = uci_manager.session_init(session_id, session_type).await;
+        assert!(result.is_ok());
+        assert!(hal.wait_expected_calls_done().await);
     }
 
     #[tokio::test]
@@ -4857,5 +5009,213 @@ mod tests {
             uci_manager.session_set_rf_test_config(session_id, vec![config_tlv]).await.unwrap();
         assert_eq!(result, expected_result);
         assert!(mock_hal.wait_expected_calls_done().await);
+    }
+
+    #[tokio::test]
+    async fn test_raw_cmd_unsolicited_response_ignored() {
+        init_test_logging();
+        let mut hal = MockUciHal::new();
+        setup_hal_for_open(&mut hal);
+
+        let mt = 0x1;
+        let gid = 0xf;
+        let oid = 0x3;
+        let payload = vec![0x1, 0x2, 0x3];
+        let correct_resp = into_uci_hal_packets(uwb_uci_packets::UciVendor_F_Response {
+            opcode: oid as u8,
+            payload: payload.clone(),
+        });
+
+        let mut resp_packets = into_uci_hal_packets(uwb_uci_packets::GetCapsInfoRsp {
+            status: uwb_uci_packets::StatusCode::UciStatusOk,
+            tlvs: vec![],
+        });
+        resp_packets.extend(correct_resp);
+
+        hal.expected_send_command(
+            UciCommand::RawUciCmd {
+                mt: mt as u32,
+                gid: gid as u32,
+                oid: oid as u32,
+                payload: payload.clone(),
+            },
+            resp_packets,
+            Ok(()),
+        );
+
+        let uci_manager =
+            UciManagerImpl::new(hal.clone(), NopUciLogger::default(), UciLoggerMode::Disabled);
+        let result = uci_manager.open_hal().await;
+        assert!(result.is_ok());
+
+        let result =
+            uci_manager.raw_uci_cmd(mt as u32, gid as u32, oid as u32, payload.clone()).await;
+        assert_eq!(result, Err(Error::Unknown));
+        assert!(hal.wait_expected_calls_done().await);
+    }
+
+    #[tokio::test]
+    async fn test_tx_oid_mismatch_unsolicited_response_ignored() {
+        let session_id = 0x123;
+        let session_type = SessionType::FiraRangingSession;
+        init_test_logging();
+
+        let mut hal = MockUciHal::new();
+        setup_hal_for_open(&mut hal);
+
+        let cmd = UciCommand::SessionInit { session_id, session_type };
+        let unsolicited_resp = into_uci_hal_packets(uwb_uci_packets::SessionDeinitRsp {
+            status: uwb_uci_packets::StatusCode::UciStatusOk,
+        }); // Mismatched OID but same GID!
+        let correct_resp = into_uci_hal_packets(uwb_uci_packets::SessionInitRsp {
+            status: uwb_uci_packets::StatusCode::UciStatusOk,
+        });
+        let mut notf = into_uci_hal_packets(uwb_uci_packets::SessionStatusNtf {
+            session_token: session_id,
+            session_state: uwb_uci_packets::SessionState::SessionStateInit,
+            reason_code: uwb_uci_packets::ReasonCode::StateChangeWithSessionManagementCommands
+                .into(),
+        });
+
+        let mut resp_packets = unsolicited_resp;
+        resp_packets.extend(correct_resp);
+        resp_packets.append(&mut notf);
+
+        hal.expected_send_command(cmd, resp_packets, Ok(()));
+        hal.expected_notify_session_initialized(session_id, Ok(()));
+
+        let uci_manager =
+            UciManagerImpl::new(hal.clone(), NopUciLogger::default(), UciLoggerMode::Disabled);
+        let result = uci_manager.open_hal().await;
+        assert!(result.is_ok());
+
+        let result = uci_manager.session_init(session_id, session_type).await;
+        assert!(result.is_ok());
+        assert!(hal.wait_expected_calls_done().await);
+    }
+
+    #[tokio::test]
+    async fn test_unsolicited_raw_response_no_pending_cmd() {
+        init_test_logging();
+        let mut hal = MockUciHal::new();
+        setup_hal_for_open(&mut hal);
+
+        let uci_manager =
+            UciManagerImpl::new(hal.clone(), NopUciLogger::default(), UciLoggerMode::Disabled);
+        let result = uci_manager.open_hal().await;
+        assert!(result.is_ok());
+
+        // Send an unsolicited raw response, which has GroupId=15 (Vendor).
+        // rx_gid=15, rx_oid=3
+        let unsolicited_resp = into_uci_hal_packets(uwb_uci_packets::UciVendor_F_Response {
+            opcode: 0x3,
+            payload: vec![1, 2, 3],
+        });
+
+        for packet in unsolicited_resp {
+            hal.receive_packet(packet).unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(hal.wait_expected_calls_done().await);
+    }
+
+    #[tokio::test]
+    async fn test_hal_sender_dropped_handled_gracefully() {
+        init_test_logging();
+        let mut hal = MockUciHal::new();
+        setup_hal_for_open(&mut hal);
+
+        let uci_manager =
+            UciManagerImpl::new(hal.clone(), NopUciLogger::default(), UciLoggerMode::Disabled);
+        let result = uci_manager.open_hal().await;
+        assert!(result.is_ok());
+
+        // This drops the packet sender inside MockUciHal.
+        hal.drop_packet_sender();
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let result = uci_manager.session_get_count().await;
+        assert_eq!(result, Err(Error::BadParameters)); // Hal is closed now
+    }
+
+    #[tokio::test]
+    async fn test_handle_hal_packet_parse_error() {
+        init_test_logging();
+        let mut hal = MockUciHal::new();
+        setup_hal_for_open(&mut hal);
+
+        let uci_manager =
+            UciManagerImpl::new(hal.clone(), NopUciLogger::default(), UciLoggerMode::Disabled);
+        let result = uci_manager.open_hal().await;
+        assert!(result.is_ok());
+
+        // Construct a command packet and send it from the mock HAL which usually only sends responses.
+        // It should result in Err() when try_into UciMessage.
+        let cmd = uwb_uci_packets::SessionGetCountCmd {}.encode_to_vec().unwrap();
+        hal.receive_packet(cmd).unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(hal.wait_expected_calls_done().await);
+    }
+
+    #[tokio::test]
+    async fn test_uci_passthrough_mode_response_and_notification() {
+        let (mut uci_manager, mut mock_hal) = setup_uci_manager_with_open_hal_nop_logger(
+            |_hal| async move {},
+            UciLoggerMode::Disabled,
+        )
+        .await;
+
+        let (vendor_notf_sender, mut vendor_notf_receiver) = mpsc::unbounded_channel();
+        uci_manager.set_vendor_notification_sender(vendor_notf_sender).await;
+
+        // Enable passthrough mode.
+        uci_manager.set_uci_passthrough_mode(true).await.unwrap();
+
+        // 1. Test sending raw command with standard FiRa GID and receiving response.
+        let mt = 0x1;
+        let gid = 0x1; // SESSION_CONFIG GID.
+        let oid = 0x3;
+        let cmd_payload = vec![0x11, 0x22, 0x33, 0x44];
+        let cmd_payload_clone = cmd_payload.clone();
+        let resp_payload = vec![0x00, 0x01, 0x07, 0x00];
+        let status = StatusCode::UciStatusOk;
+        let cfg_id = AppConfigTlvType::DstMacAddress;
+        let app_config = AppConfigStatus { cfg_id, status };
+        let cfg_status = vec![app_config];
+
+        let cmd = UciCommand::RawUciCmd { mt, gid, oid, payload: cmd_payload_clone };
+        let resp =
+            into_uci_hal_packets(uwb_uci_packets::SessionSetAppConfigRsp { status, cfg_status });
+        mock_hal.expected_send_command(cmd, resp, Ok(()));
+
+        let expected_result = RawUciMessage { gid, oid, payload: resp_payload };
+        let result = uci_manager.raw_uci_cmd(mt, gid, oid, cmd_payload).await.unwrap();
+        assert_eq!(result, expected_result);
+        assert!(mock_hal.wait_expected_calls_done().await);
+
+        // 2. Test receiving standard FiRa notification when in passthrough mode.
+        let session_id = 0x1234_5678;
+        let session_state = uwb_uci_packets::SessionState::SessionStateActive;
+        let reason_code = uwb_uci_packets::ReasonCode::StateChangeWithSessionManagementCommands;
+        let ntf = into_uci_hal_packets(uwb_uci_packets::SessionStatusNtf {
+            session_token: session_id,
+            session_state,
+            reason_code: reason_code.into(),
+        });
+        for packet in ntf {
+            mock_hal.receive_packet(packet).unwrap();
+        }
+
+        // The notification must be delivered to vendor_notf_receiver as RawUciMessage.
+        let received_notf =
+            tokio::time::timeout(Duration::from_millis(100), vendor_notf_receiver.recv())
+                .await
+                .unwrap()
+                .unwrap();
+
+        assert_eq!(received_notf.gid, 0x1); // SessionConfig GID
+        assert_eq!(received_notf.oid, 0x2); // SessionStatusNtf OID
     }
 }

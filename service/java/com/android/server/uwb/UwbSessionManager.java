@@ -361,11 +361,12 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
                 == UwbSession.RANGING_RESULT_ERROR_NO_TIMEOUT) {
             return;
         }
-
-        boolean isDeviceControllerOfTwoWayRangingSession = rangingData.getRangingMeasuresType()
-                == UwbUciConstants.RANGING_MEASUREMENT_TYPE_TWO_WAY
-                && uwbSession.getDeviceType() == DEVICE_TYPE_CONTROLLER;
-        if (isDeviceControllerOfTwoWayRangingSession) {
+        boolean needsPerControleeErrorTimeout =
+                uwbSession.getDeviceType() == DEVICE_TYPE_CONTROLLER
+                        && uwbSession.getScheduledMode() == FiraParams.TIME_SCHEDULED_RANGING
+                        && rangingData.getRangingMeasuresType()
+                                == UwbUciConstants.RANGING_MEASUREMENT_TYPE_TWO_WAY;
+        if (needsPerControleeErrorTimeout) {
             handlePerControleeErrorStreakTimers(rangingData, uwbSession);
         } else {
             handlePerSessionErrorStreakTimer(rangingData, uwbSession);
@@ -565,8 +566,11 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
             return;
         }
 
-        if (dataTransferPhaseConfigStatus
-                == UwbUciConstants.STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPCM_CONFIG_SUCCESS) {
+        if ((dataTransferPhaseConfigStatus
+                == UwbUciConstants.STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPCM_CONFIG_SUCCESS)
+                || (dataTransferPhaseConfigStatus
+                == UwbUciConstants.STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPML_REPETITION_DISABLED
+            )) {
             mSessionNotificationManager.onDataTransferPhaseConfigured(
                     uwbSession, dataTransferPhaseConfigStatus);
         } else {
@@ -685,7 +689,8 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
                     // stopRanging method.
                     mUwbInjector.getUwbServiceCore().updateChannelUsageOnRangingStopped(
                             uwbSession.mChannel);
-                    if (reasonCode != REASON_STATE_CHANGE_WITH_SESSION_MANAGEMENT_COMMANDS) {
+                    if (reasonCode != REASON_STATE_CHANGE_WITH_SESSION_MANAGEMENT_COMMANDS
+                            || uwbSession.getProtocolName().equals(RfTestParams.PROTOCOL_NAME)) {
                         mSessionNotificationManager.onRangingStoppedWithUciReasonCode(
                                 uwbSession, reasonCode);
                         mUwbMetrics.longRangingStopEvent(uwbSession);
@@ -739,23 +744,27 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
     public void onLogicalLinkCreateNotification(long connectId, int status, int maxSduSizeLength,
             int maxSduSizeValue) {
         int connectionId = (int) connectId;
-        UwbSession uwbSession = getUwbSessionByConnectionIdentifier(connectionId);
+        UwbSession uwbSession;
+        LogicalLinkInfo info;
 
-        LogicalLinkInfo info = (uwbSession != null) ? uwbSession.getLogicalLinkInfo(connectionId)
-                : null;
+        synchronized (mCachedLogicalLinkCreationParams) {
+            uwbSession = getUwbSessionByConnectionIdentifier(connectionId);
+            info = (uwbSession != null) ? uwbSession.getLogicalLinkInfo(connectionId)
+                    : null;
 
-        if (uwbSession == null || info == null) {
-            Log.d(TAG, "onLogicalLinkCreateNotification: Missing UwbSession or LogicalLinkInfo for"
-                    + " connectId: " + connectionId + " caching params");
-            mCachedLogicalLinkCreationParams.put(connectionId,
-                    new LogicalLinkCreationParams
-                            .Builder(LINK_LAYER_MODE_CONNECTION_ORIENTED_SECURE,
-                            UwbAddress.fromBytes(new byte[] {0x00, 0x00}))
-                            .setLogicalLinkClassLength(maxSduSizeLength)
-                            .setMaxSduTransmitSize(maxSduSizeValue & 0x0F)
-                            .setMaxSduReceiveSize((maxSduSizeValue >> 4) & 0x0F)
-                            .build());
-            return;
+            if (uwbSession == null || info == null) {
+                Log.d(TAG, "onLogicalLinkCreateNotification: Missing UwbSession or LogicalLinkInfo for"
+                        + " connectId: " + connectionId + " caching params");
+                mCachedLogicalLinkCreationParams.put(connectionId,
+                        new LogicalLinkCreationParams
+                                .Builder(LINK_LAYER_MODE_CONNECTION_ORIENTED_SECURE,
+                                UwbAddress.fromBytes(new byte[] {0x00, 0x00}))
+                                .setLogicalLinkClassLength(maxSduSizeLength)
+                                .setMaxSduTransmitSize(maxSduSizeValue & 0x0F)
+                                .setMaxSduReceiveSize((maxSduSizeValue >> 4) & 0x0F)
+                                .build());
+                return;
+            }
         }
         LogicalLinkCreationParams params = new LogicalLinkCreationParams
                 .Builder(info.params.getLinkLayerModeSelector(),
@@ -1264,6 +1273,9 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
                 .filter(uwbSession -> uwbSession.getAttributionSource().equals(attributionSource))
                 .collect(Collectors.toList());
         for (UwbSession session : sessionsToClose) {
+            if (session.getSessionState() == UwbUciConstants.UWB_SESSION_STATE_ACTIVE) {
+                stopRanging(session.getSessionHandle());
+            }
             deInitSession(session.getSessionHandle());
         }
     }
@@ -1836,8 +1848,23 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
         }
 
         synchronized (uwbSession.getWaitObj()) {
-            return mNativeUwbManager.queryMaxDataSizeBytes(uwbSession.getSessionId(),
-                    uwbSession.getChipId());
+            int size =
+                    mNativeUwbManager.queryMaxDataSizeBytes(
+                            uwbSession.getSessionId(), uwbSession.getChipId());
+            if (size <= 0) {
+                Log.w(
+                        TAG,
+                        "queryMaxDataSizeBytes: native query failed, "
+                                + "trying fallback to SDU size");
+                LogicalLinkConnectionParams params =
+                        getLogicalLinkCreationParams(
+                                sessionHandle, LogicalLinkCreationParams.CONNECT_ID_UNSPECIFIED);
+                if (params != null && params.hasMaxLinkLayerSduSize()) {
+                    size = params.getMaxLinkLayerSduSize();
+                    Log.i(TAG, "queryMaxDataSizeBytes: fallback to SDU size: " + size);
+                }
+            }
+            return size;
         }
     }
 
@@ -1858,7 +1885,20 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
         }
 
         synchronized (uwbSession.getWaitObj()) {
-            return mNativeUwbManager.queryMaxDataSizeBytes(connectId, uwbSession.getChipId());
+            int size = mNativeUwbManager.queryMaxDataSizeBytes(connectId, uwbSession.getChipId());
+            if (size <= 0) {
+                Log.w(
+                        TAG,
+                        "queryLogicalLinkMaxDataSizeBytes: native query failed, "
+                                + "trying fallback to SDU size");
+                LogicalLinkConnectionParams params =
+                        getLogicalLinkCreationParams(sessionHandle, connectId);
+                if (params != null && params.hasMaxLinkLayerSduSize()) {
+                    size = params.getMaxLinkLayerSduSize();
+                    Log.i(TAG, "queryLogicalLinkMaxDataSizeBytes: fallback to SDU size: " + size);
+                }
+            }
+            return size;
         }
     }
 
@@ -1905,13 +1945,6 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
             executor.shutdownNow();
         } catch (InterruptedException | ExecutionException e) {
             e.printStackTrace();
-        }
-        // Native stack returns null if unsuccessful
-        if (status == null) {
-            status = new DtTagUpdateRangingRoundsStatus(
-                    UwbUciConstants.STATUS_CODE_ERROR_ROUND_INDEX_NOT_ACTIVATED,
-                    0,
-                    new byte[]{});
         }
         PersistableBundle params = new DlTDoARangingRoundsUpdateStatus.Builder()
                 .setStatus(status.getStatus())
@@ -2517,8 +2550,19 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
                 Log.i(TAG, "Failed to initialize session - status : " + status);
                 mSessionNotificationManager.onRangingOpenFailed(uwbSession, status);
                 uwbSession.setOperationType(SESSION_ON_DEINIT);
-                mNativeUwbManager.deInitSession(uwbSession.getSessionId(), uwbSession.getChipId());
+
+                // UNCONDITIONALLY remove session from mSessionTable FIRST,
+                // so subsequent iterations do NOT hit "Duplicated session"
+                // if NativeUwbManager.deInitSession deadlocks or hangs!
                 removeSession(uwbSession);
+
+                try {
+                    mNativeUwbManager.deInitSession(
+                            uwbSession.getSessionId(),
+                            uwbSession.getChipId());
+                } catch (Exception e) {
+                    Log.e(TAG, "Exception during deInitSession on open failure", e);
+                }
             }
             Log.i(TAG, "sessionInit() : finish - sessionId : " + uwbSession.getSessionId());
             Trace.endSection();
@@ -2688,7 +2732,7 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
             int status = UwbUciConstants.STATUS_CODE_FAILED;
             int timeoutMs = IUwbAdapter.RANGING_SESSION_START_THRESHOLD_MS;
             if (uwbSession.getProtocolName().equals(PROTOCOL_NAME)) {
-                int minTimeoutNecessary = uwbSession.getCurrentFiraRangingIntervalMs() * 4;
+                int minTimeoutNecessary = uwbSession.getCurrentFiraRangingIntervalMs() * 10;
                 timeoutMs = timeoutMs > minTimeoutNecessary ? timeoutMs : minTimeoutNecessary;
             }
             Log.v(TAG, "Stop timeout: " + timeoutMs);
@@ -3107,64 +3151,84 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
             final int linkLayerMode = uwbSession.getLinkLayerMode();
 
             // TODO(b/211445008): Consolidate to a single uwb thread.
-            FutureTask<Integer> sendDataTask = new FutureTask<>((Callable<Integer>) () -> {
-                int sendDataStatus = UwbUciConstants.STATUS_CODE_FAILED;
-                short sequenceNum = 0;
-                int connectId;
-                synchronized (uwbSession.getWaitObj()) {
-                    if (!isValidUwbSessionForApplicationDataTransfer(uwbSession)) {
-                        sendDataStatus = UwbUciConstants.STATUS_CODE_FAILED;
-                        Log.i(TAG, "UwbSession not in active state");
-                        return sendDataStatus;
-                    }
-                    if (!isValidSendDataInfo(linkLayerMode, sendDataInfo, uwbSession.getChipId())) {
-                        sendDataStatus = UwbUciConstants.STATUS_CODE_INVALID_PARAM;
-                        return sendDataStatus;
-                    }
+            Callable<Integer> sendDataCallable =
+                    () -> {
+                        int sendDataStatus = UwbUciConstants.STATUS_CODE_FAILED;
+                        short sequenceNum = 0;
+                        int connectId;
+                        synchronized (uwbSession.getWaitObj()) {
+                            if (!isValidUwbSessionForApplicationDataTransfer(uwbSession)) {
+                                sendDataStatus = UwbUciConstants.STATUS_CODE_FAILED;
+                                Log.i(TAG, "UwbSession not in active state");
+                                return sendDataStatus;
+                            }
+                            if (!isValidSendDataInfo(
+                                    linkLayerMode, sendDataInfo, uwbSession.getChipId())) {
+                                sendDataStatus = UwbUciConstants.STATUS_CODE_INVALID_PARAM;
+                                return sendDataStatus;
+                            }
 
-                    // Get the UCI sequence number for this data packet, and store it.
-                    if (UwbUciConstants.LINK_LAYER_MODE_BYPASS == linkLayerMode) {
-                        connectId = uwbSession.getSessionId();
-                        sequenceNum = uwbSession.getAndIncrementDataSndSequenceNumber();
-                    } else if (UwbUciConstants.LINK_LAYER_MODE_LOGICAL_LINK == linkLayerMode) {
-                        try {
-                            FiraLogicalLinkInfo linkInfo = FiraLogicalLinkInfo.fromBundle(
-                                    sendDataInfo.params);
-                            connectId = linkInfo.getLogicalLinkConnectId();
-                        } catch (IllegalArgumentException e) {
-                            Log.e(TAG, "Invalid FiraLogicalLinkInfo bundle received", e);
+                            // Get the UCI sequence number for this data packet, and store it.
+                            if (UwbUciConstants.LINK_LAYER_MODE_BYPASS == linkLayerMode) {
+                                connectId = uwbSession.getSessionId();
+                                sequenceNum = uwbSession.getAndIncrementDataSndSequenceNumber();
+                            } else if (UwbUciConstants.LINK_LAYER_MODE_LOGICAL_LINK
+                                    == linkLayerMode) {
+                                try {
+                                    FiraLogicalLinkInfo linkInfo =
+                                            FiraLogicalLinkInfo.fromBundle(sendDataInfo.params);
+                                    connectId = linkInfo.getLogicalLinkConnectId();
+                                } catch (IllegalArgumentException e) {
+                                    Log.e(TAG, "Invalid FiraLogicalLinkInfo bundle received", e);
+                                    return sendDataStatus;
+                                }
+
+                                LogicalLinkInfo logicalLinkInfo =
+                                        uwbSession.getLogicalLinkInfo(connectId);
+                                if (logicalLinkInfo == null) {
+                                    Log.e(
+                                            TAG,
+                                            "No logical link found for connectId = " + connectId);
+                                    return sendDataStatus;
+                                }
+
+                                sequenceNum = logicalLinkInfo.sequenceNumber++;
+                            } else {
+                                Log.e(TAG, "Unknown link layer mode: " + linkLayerMode);
+                                return sendDataStatus;
+                            }
+
+                            uwbSession.addSendDataInfo(sequenceNum, sendDataInfo);
+
+                            byte[] remoteAddr =
+                                    DataTypeConversionUtil.convertShortMacAddressBytesToExtended(
+                                            sendDataInfo.remoteDeviceAddress.toBytes());
+                            sendDataStatus =
+                                    mNativeUwbManager.sendData(
+                                            connectId,
+                                            (byte) linkLayerMode,
+                                            remoteAddr,
+                                            sequenceNum,
+                                            sendDataInfo.data,
+                                            uwbSession.getChipId());
+
+                            if (sendDataStatus != STATUS_CODE_OK) {
+                                Log.e(
+                                        TAG,
+                                        "MSG_SESSION_SEND_DATA error status: "
+                                                + sendDataStatus
+                                                + " for data packet sessionId: "
+                                                + sessionId
+                                                + ", sequence number: "
+                                                + sequenceNum);
+                                uwbSession.removeSendDataInfo(sequenceNum);
+                            }
+                            mUwbMetrics.logDataTx(uwbSession, sendDataStatus);
+
                             return sendDataStatus;
                         }
-
-                        LogicalLinkInfo logicalLinkInfo = uwbSession.getLogicalLinkInfo(connectId);
-                        if (logicalLinkInfo == null) {
-                            Log.e(TAG, "No logical link found for connectId = " + connectId);
-                            return sendDataStatus;
-                        }
-
-                        sequenceNum = logicalLinkInfo.sequenceNumber++;
-                    } else {
-                        Log.e(TAG, "Unknown link layer mode: " + linkLayerMode);
-                        return sendDataStatus;
-                    }
-
-                    sendDataStatus = mNativeUwbManager.sendData(connectId, (byte) linkLayerMode,
-                            DataTypeConversionUtil.convertShortMacAddressBytesToExtended(
-                                sendDataInfo.remoteDeviceAddress.toBytes()),
-                            sequenceNum, sendDataInfo.data, uwbSession.getChipId());
-
-                    if (sendDataStatus == STATUS_CODE_OK) {
-                        uwbSession.addSendDataInfo(sequenceNum, sendDataInfo);
-                    } else {
-                        Log.e(TAG, "MSG_SESSION_SEND_DATA error status: " + sendDataStatus
-                                + " for data packet sessionId: " + sessionId
-                                + ", sequence number: " + sequenceNum);
-                    }
-                    mUwbMetrics.logDataTx(uwbSession, sendDataStatus);
-
-                    return sendDataStatus;
-                }
-            });
+                    };
+            FutureTask<Integer> sendDataTask = new FutureTask<>(sendDataCallable);
 
             status = UwbUciConstants.STATUS_CODE_FAILED;
             try {
@@ -3243,23 +3307,32 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
             return;
         }
 
-        uwbSession.addLogicalLinkInfo(connectId, logicalLinkInfo);
+        boolean notify = false;
+        LogicalLinkCreationParams updatedParam = null;
+
+        synchronized (mCachedLogicalLinkCreationParams) {
+            uwbSession.addLogicalLinkInfo(connectId, logicalLinkInfo);
+            if (mCachedLogicalLinkCreationParams.containsKey(connectId)) {
+                LogicalLinkCreationParams llParam = mCachedLogicalLinkCreationParams.get(connectId);
+                updatedParam = new LogicalLinkCreationParams
+                        .Builder(logicalLinkInfo.params.getLinkLayerModeSelector(),
+                                UwbAddress.fromBytes(logicalLinkInfo.params.getDestinationAddress()))
+                        .setLogicalLinkClassLength(llParam.getLogicalLinkClassLength())
+                        .setMaxSduTransmitSize(llParam.getMaxSduSizeValue() & 0x0F)
+                        .setMaxSduReceiveSize((llParam.getMaxSduSizeValue() >> 4) & 0x0F)
+                        .build();
+                mCachedLogicalLinkCreationParams.remove(connectId);
+                notify = true;
+            }
+        }
+
         Log.i(TAG, "handleCreateLogicalLink: Successfully initiated logical link creation,"
                 + " connectId = " + connectId);
-        if (mCachedLogicalLinkCreationParams.containsKey(connectId)) {
-            LogicalLinkCreationParams llParam = mCachedLogicalLinkCreationParams.get(connectId);
-            LogicalLinkCreationParams updatedParam = new LogicalLinkCreationParams
-                    .Builder(logicalLinkInfo.params.getLinkLayerModeSelector(),
-                            UwbAddress.fromBytes(logicalLinkInfo.params.getDestinationAddress()))
-                    .setLogicalLinkClassLength(llParam.getLogicalLinkClassLength())
-                    .setMaxSduTransmitSize(llParam.getMaxSduSizeValue() & 0x0F)
-                    .setMaxSduReceiveSize((llParam.getMaxSduSizeValue() >> 4) & 0x0F)
-                    .build();
+        if (notify) {
             Log.d(TAG, "Sending cached LogicalLinkCreateNotification for connectId " + connectId
                       + " for sessionId " + uwbSession.getSessionId());
             mSessionNotificationManager.onLogicalLinkCreated(uwbSession, updatedParam,
                         connectId);
-            mCachedLogicalLinkCreationParams.remove(connectId);
         }
     }
 
@@ -3661,11 +3734,10 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
                         .getRangingErrorStreakTimeoutMs();
 
                 // Add stack calculated session priority to Fira open session params. The stack
-                // session priority might change later based on fg/bg state changes, but the
-                // SESSION_PRIORITY given to the UWBS on open session will stay the same since
-                // UWBS doesn't support reconfiguring session priority while the session is active.
-                // In case the session stops being active, session priority will update on next
-                // start ranging call.
+                // session priority might change later based on fg/bg state changes.
+                // SESSION_PRIORITY can also be reconfigured via reconfigure() while the session
+                // is ACTIVE. In case the session stops being active,
+                // session priority will update on next start ranging call.
                 if (firaParams.getSessionPriority() != DEFAULT_SESSION_PRIORITY) {
                     mSessionPriorityOverride = true;
                     mStackSessionPriority = firaParams.getSessionPriority();
@@ -4072,23 +4144,38 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
                 initiationTimeMs = ((AliroStartRangingParams) params).getInitiationTimeMs();
             }
 
+            long cccMinUwbInitiationTimeMs =
+                    mUwbInjector.getDeviceConfigFacade().getCccMinUwbInitiationTimeMs();
+
             GenericSpecificationParams specParams =
                     mUwbInjector.getUwbServiceCore().getCachedSpecificationParams(mChipId);
-            if (specParams != null) {
-                if ((params instanceof CccOpenRangingParams)
-                        || (params instanceof CccStartRangingParams)) {
+            if ((params instanceof CccOpenRangingParams)
+                    || (params instanceof CccStartRangingParams)) {
+                minUwbInitiationTimeMs = cccMinUwbInitiationTimeMs;
+                if (specParams != null) {
                     CccSpecificationParams cccSpecParams = specParams.getCccSpecificationParams();
                     if (cccSpecParams != null) {
-                        minUwbInitiationTimeMs = cccSpecParams.getMinUwbInitiationTimeMs();
+                        minUwbInitiationTimeMs =
+                                Math.max(
+                                        minUwbInitiationTimeMs,
+                                        cccSpecParams.getMinUwbInitiationTimeMs());
                     }
-                } else if ((params instanceof AliroOpenRangingParams)
-                        || (params instanceof AliroStartRangingParams)) {
-                    AliroSpecificationParams aliroSpecParams =
-                            specParams.getAliroSpecificationParams();
-                    // For Aliro, TimeSync is optional so we only apply the
-                    // minimum if `initiationTimeMs` was non-zero.
-                    if (aliroSpecParams != null && initiationTimeMs != 0) {
-                        minUwbInitiationTimeMs = aliroSpecParams.getMinUwbInitiationTimeMs();
+                }
+            } else if ((params instanceof AliroOpenRangingParams)
+                    || (params instanceof AliroStartRangingParams)) {
+                // For Aliro, TimeSync is optional so we only apply the
+                // minimum if `initiationTimeMs` was non-zero.
+                if (initiationTimeMs != 0) {
+                    minUwbInitiationTimeMs = cccMinUwbInitiationTimeMs;
+                    if (specParams != null) {
+                        AliroSpecificationParams aliroSpecParams =
+                                specParams.getAliroSpecificationParams();
+                        if (aliroSpecParams != null) {
+                            minUwbInitiationTimeMs =
+                                    Math.max(
+                                            minUwbInitiationTimeMs,
+                                            aliroSpecParams.getMinUwbInitiationTimeMs());
+                        }
                     }
                 }
             }
@@ -4285,6 +4372,15 @@ public class UwbSessionManager implements INativeUwbManager.SessionNotification,
             if (reconfigureParams.getRangeDataAoaElevationUpper() != null) {
                 newParamsBuilder.setRangeDataNtfAoaElevationUpper(
                         reconfigureParams.getRangeDataAoaElevationUpper());
+            }
+            // SESSION_PRIORITY may be updated while session is ACTIVE.
+            // Sync the new value into mParams so that session restarts use the
+            // updated priority, and update mStackSessionPriority so the stack
+            // scheduling logic reflects the explicit override.
+            if (reconfigureParams.getSessionPriority() != null) {
+                newParamsBuilder.setSessionPriority(reconfigureParams.getSessionPriority());
+                mStackSessionPriority = reconfigureParams.getSessionPriority();
+                mSessionPriorityOverride = true;
             }
             this.mParams = newParamsBuilder.build();
         }

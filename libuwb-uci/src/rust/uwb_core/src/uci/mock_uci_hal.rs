@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use log::error;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{Notify, mpsc};
 use tokio::time::timeout;
 
 use crate::error::{Error, Result};
@@ -95,16 +95,21 @@ impl MockUciHal {
         true
     }
 
+    pub fn drop_packet_sender(&mut self) {
+        *self.packet_sender.lock().unwrap() = None;
+    }
+
     // Receive a UCI packet (eg: UCI DATA_MESSAGE_RCV), from UWBS to Host.
     pub fn receive_packet(&mut self, packet: UciHalPacket) -> Result<()> {
-        if let Some(ref ps) = *self.packet_sender.lock().unwrap() {
-            match ps.send(packet) {
+        match *self.packet_sender.lock().unwrap() {
+            Some(ref ps) => match ps.send(packet) {
                 Ok(_) => Ok(()),
                 Err(_) => Err(Error::Unknown),
+            },
+            _ => {
+                error!("MockUciHal unable to Rx packet from HAL as channel closed");
+                Err(Error::MockUndefined)
             }
-        } else {
-            error!("MockUciHal unable to Rx packet from HAL as channel closed");
-            Err(Error::MockUndefined)
         }
     }
 }

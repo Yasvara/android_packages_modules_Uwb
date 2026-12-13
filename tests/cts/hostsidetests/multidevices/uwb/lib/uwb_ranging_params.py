@@ -1,5 +1,7 @@
 """Class for UWB ranging parameters."""
+# pylint: skip-file
 
+import random
 import dataclasses
 from typing import Any, Dict, List, Optional
 
@@ -48,7 +50,10 @@ class FiraParamEnums:
   RANGING_ROUND_USAGE_DS_TWR_DEFERRED_MODE = 2
   RANGING_ROUND_USAGE_SS_TWR_NON_DEFERRED_MODE = 3
   RANGING_ROUND_USAGE_DS_TWR_NON_DEFERRED_MODE = 4
+  RANGING_ROUND_USAGE_ESS_TWR_NON_DEFERRED_MODE = 7
+  RANGING_ROUND_USAGE_ADS_TWR_NON_DEFERRED_MODE = 8
   RANGING_ROUND_USAGE_DATA_TRANSFER_MODE = 9
+  RANGING_ROUND_USAGE_HYBRID_RANGING_MODE = 0x0A
 
   # mac address mode
   MAC_ADDRESS_MODE_2_BYTES = 0
@@ -110,6 +115,28 @@ class FiraParamEnums:
   # Data transmission mode
   LINK_LAYER_MODE_BYPASS = 0x00
   LINK_LAYER_MODE_LOGICAL_LINK = 0x01
+  CONNECT_ID_UNSPECIFIED = -1
+
+  # PRF mode
+  PRF_MODE_BPRF = 0
+  PRF_MODE_HPRF = 1
+  PRF_MODE_HPRF_HIGH_DATA_RATE = 2
+
+  # 4ab Ranging Mode
+  FOUR_AB_RANGING_MODE_DISABLED = 0
+  FOUR_AB_RANGING_MODE_RANGING_ONLY = 1
+  FOUR_AB_RANGING_MODE_DATA_TRANSFER_ONLY = 2
+  FOUR_AB_RANGING_MODE_RANGING_AND_DATA_TRANSFER = 3
+
+  # 4ab PHY Parameter Set
+  FOUR_AB_PHY_PARAMETER_SET_0 = 0
+  FOUR_AB_PHY_PARAMETER_SET_1 = 1
+  FOUR_AB_PHY_PARAMETER_SET_2 = 2
+  FOUR_AB_PHY_PARAMETER_SET_3 = 3
+  FOUR_AB_PHY_PARAMETER_SET_4 = 4
+  FOUR_AB_PHY_PARAMETER_SET_5 = 5
+  FOUR_AB_PHY_PARAMETER_SET_6 = 6
+  FOUR_AB_PHY_PARAMETER_SET_7 = 7
 
   # Max Sdu size value
   SDU_SIZE_64_BYTES = 0
@@ -126,6 +153,80 @@ class FiraParamEnums:
   SDU_SIZE_8192_BYTES = 11
   SDU_SIZE_16384_BYTES = 12
   SDU_SIZE_32768_BYTES = 13
+
+  # RangingRoundCapabilityFlag of FiraParams
+  HAS_DS_TWR_SUPPORT_MASK = 1
+  HAS_SS_TWR_SUPPORT_MASK = 1 << 1
+  HAS_OWR_UL_TDOA_SUPPORT_MASK = 1 << 2
+  HAS_OWR_DL_TDOA_SUPPORT_MASK = 1 << 3
+  HAS_OWR_AOA_SUPPORT_MASK = 1 << 4
+  HAS_ESS_TWR_SUPPORT_MASK = 1 << 5
+  HAS_ADS_TWR_SUPPORT_MASK = 1 << 6
+  HAS_DATA_TRANSFER_SUPPORT_MASK = 1 << 7
+  HAS_ALIRO_DS_TWR_DEFERRED_SUPPORT_MASK = 1 << 8
+  HAS_SS_TWR_NON_DEFERRED_SUPPORT_MASK = 1 << 9
+  HAS_DS_TWR_NON_DEFERRED_SUPPORT_MASK = 1 << 10
+
+  # SchedulingModeCapabilitiesFlag of FiraParams
+  HAS_CONTENTION_BASED_RANGING_SUPPORT_MASK = 1
+  HAS_TIME_SCHEDULED_RANGING_SUPPORT_MASK = 1 << 1
+  HAS_HYBRID_SCHEDULED_RANGING_SUPPORT_MASK = 1 << 2
+
+  # Schedule mode
+  CONTENTION_BASED_RANGING = 0
+  TIME_SCHEDULED_RANGING = 1
+  HYBRID_SCHEDULED_RANGING = 2
+
+  # Identifier for Start of Frame Delimiter (SFD) sequence
+  SFD_ID_VALUE_0 = 0
+  SFD_ID_VALUE_1 = 1
+  SFD_ID_VALUE_2 = 2
+  SFD_ID_VALUE_3 = 3
+  SFD_ID_VALUE_4 = 4
+
+  # Default ranging round control for time-scheduled ranging
+  # - b0: Ranging Result Report Message (RRRM)
+  #   - 1: a Controller shall schedule a Responder to send the
+  #        Ranging Result Report Message (RRRM) in the Ranging Device
+  #        Management List (RDML) (default)
+  #   - 0: a Controller shall not schedule a Responder to send the Ranging
+  #        Result Report Message (RRRM) in the Ranging Device Management
+  #        List (RDML)
+  #   - This bit shall be ignored by a Controlee
+  # - b1: Control Message (CM)
+  #   - 1: a Controller shall send a Control Message (CM) in-band and a
+  #        Controlee shall expect a CM in-band (always set to 1)
+  # - b2: Ranging Control Phase (RCP)
+  #   - 0: Ranging Control Phase (RCP) is included in Ranging Phase (RP)
+  #        (default)
+  #   - 1: Ranging Control Phase (RCP) is excluded from Ranging Phase (RP)
+  # - b6: Measurement Report Phase (MRP)
+  #   - UWBS shall ignore this bit
+  # - b7: Measurement Report Message (MRM)
+  #   - 0: a Controller shall schedule Measurement Report Message (MRM) to be
+  #        sent from the Initiator to the Responder(s) in the Ranging Device
+  #        Management List (RDML) (default)
+  #   - 1: a Controller shall schedule Measurement Report Message (MRM) to be
+  #        sent from the Responder(s) to the Initiator in the Ranging Device
+  #        Management List (RDML)
+  DEFAULT_TIME_SCHEDULED_RANGING_ROUND_CONTROL = 0x03
+
+  # Default ranging round control for contention-based ranging
+  # - b0: Ranging Result Report Message (RRRM)
+  #   - UWBS shall ignore this bit
+  # - b1: Control Message (CM)
+  #   - 1: a Controller shall send a Control Message (CM) in-band and a
+  #        Controlee shall expect a CM in-band (always set to 1)
+  # - b2: Ranging Control Phase (RCP)
+  #   - 1: Ranging Control Phase (RCP) is excluded from Ranging Phase (RP)
+  #        (always set to 1)
+  # - b6: Measurement Report Phase (MRP)
+  #   - 0: Measurement Report Phase (MRP) is not present (default)
+  #   - 1: Measurement Report Phase (MRP) is present
+  # - b7: Measurement Report Message (MRM)
+  #   - UWBS shall ignore this bit
+  DEFAULT_CONTENTION_BASED_RANGING_ROUND_CONTROL = 0x06
+
 
 @dataclasses.dataclass
 class UwbRangingReconfigureParams():
@@ -230,6 +331,11 @@ class UwbRangingParams():
     rframe_config: Ranging frame config.
     link_layer_mode: Data transmission mode
     session_type: Ranging session type
+    schedule_mode: Schedule mode
+    ranging_round_control: Ranging round control
+    sfd_id: Identifier for Start of Frame Delimiter (SFD) sequence
+    min_cap_size: Minimum CAP size
+    max_cap_size: Maximum CAP size
 
   Example:
       An example of UWB ranging parameters passed to sl4a is below.
@@ -260,10 +366,10 @@ class UwbRangingParams():
   device_type: int
   device_role: int
   device_address: List[int]
-  destination_addresses: List[List[int]]
-  session_id: int = 10
+  destination_addresses: Optional[List[List[int]]] = None
+  session_id: int = random.randint(100, 0x7FFFFFFF)
   channel: int = FiraParamEnums.UWB_CHANNEL_9
-  preamble: int = FiraParamEnums.UWB_PREAMBLE_CODE_INDEX_10
+  preamble: int = random.randint(9,12)
   multi_node_mode: int = FiraParamEnums.MULTI_NODE_MODE_ONE_TO_MANY
   ranging_round_usage: int = (
       FiraParamEnums.RANGING_ROUND_USAGE_DS_TWR_DEFERRED_MODE
@@ -295,7 +401,29 @@ class UwbRangingParams():
   session_type: int = FiraParamEnums.SESSION_TYPE_RANGING
   link_layer_mode: int = FiraParamEnums.LINK_LAYER_MODE_BYPASS
   range_data_ntf_config: int = FiraParamEnums.RANGE_DATA_NTF_CONFIG_ENABLE
+  session_data_transfer_status_ntf_config: bool = True
   rangingErrorStreakTimeoutMs: int = 10000
+  schedule_mode: Optional[int] = None
+  ranging_round_control: Optional[int] = None
+  sfd_id: Optional[int] = None
+  min_cap_size: Optional[int] = None
+  max_cap_size: Optional[int] = None
+  prf_mode: Optional[int] = None
+  four_ab_num_fragments: Optional[int] = None
+  four_ab_nb_channel: Optional[int] = None
+  four_ab_cca_mode: Optional[bool] = None
+  four_ab_cca_duration: Optional[int] = None
+  four_ab_ranging_mode: Optional[int] = None
+  four_ab_phy_parameter_set: Optional[int] = None
+  four_ab_rp_slot_nb: Optional[int] = None
+  four_ab_rsf_code_idx: Optional[int] = None
+  four_ab_rsf_zeros: Optional[int] = None
+  four_ab_msr: Optional[int] = None
+  four_ab_rif_length: Optional[int] = None
+  four_ab_report_mode: Optional[int] = None
+  four_ab_device_irk: Optional[List[int]] = None
+  four_ab_dst_irk: Optional[List[int]] = None
+  four_ab_dst_rpa_prand: Optional[List[int]] = None
 
   def to_dict(self) -> Dict[str, Any]:
     """Returns UWB ranging parameters in dictionary for sl4a.
@@ -307,7 +435,6 @@ class UwbRangingParams():
         "deviceType": self.device_type,
         "deviceRole": self.device_role,
         "deviceAddress": self.device_address,
-        "destinationAddresses": self.destination_addresses,
         "channel": self.channel,
         "preamble": self.preamble,
         "rangingRoundUsage": self.ranging_round_usage,
@@ -331,12 +458,57 @@ class UwbRangingParams():
         "rangeDataNtfConfig": self.range_data_ntf_config,
         "linkLayerMode": self.link_layer_mode,
         "sessionType": self.session_type,
+        "sessionDataTransferStatusNtfConfig": self.session_data_transfer_status_ntf_config,
         "rangingErrorStreakTimeoutMs": self.rangingErrorStreakTimeoutMs
     }
+    if self.destination_addresses is not None:
+      dict["destinationAddresses"] = self.destination_addresses
     if self.sub_session_id is not None:
       dict["subSessionId"] = self.sub_session_id
     if self.sub_session_key is not None:
       dict["subSessionKey"] = self.sub_session_key
+    if self.schedule_mode is not None:
+      dict["scheduleMode"] = self.schedule_mode
+    if self.ranging_round_control is not None:
+      dict["rangingRoundControl"] = self.ranging_round_control
+    if self.sfd_id is not None:
+      dict["sfdId"] = self.sfd_id
+    if self.min_cap_size is not None:
+      dict["minCapSize"] = self.min_cap_size
+    if self.max_cap_size is not None:
+      dict["maxCapSize"] = self.max_cap_size
+    if self.prf_mode is not None:
+      dict["prfMode"] = self.prf_mode
+    if self.four_ab_num_fragments is not None:
+      dict["fourAbNumFragments"] = self.four_ab_num_fragments
+    if self.four_ab_nb_channel is not None:
+      dict["fourAbNbChannel"] = self.four_ab_nb_channel
+    if self.four_ab_cca_mode is not None:
+      dict["fourAbCcaMode"] = self.four_ab_cca_mode
+    if self.four_ab_cca_duration is not None:
+      dict["fourAbCcaDuration"] = self.four_ab_cca_duration
+    if self.four_ab_ranging_mode is not None:
+      dict["fourAbRangingMode"] = self.four_ab_ranging_mode
+    if self.four_ab_phy_parameter_set is not None:
+      dict["fourAbPhyParameterSet"] = self.four_ab_phy_parameter_set
+    if self.four_ab_rp_slot_nb is not None:
+      dict["fourAbRpSlotNb"] = self.four_ab_rp_slot_nb
+    if self.four_ab_rsf_code_idx is not None:
+      dict["fourAbRsfCodeIdx"] = self.four_ab_rsf_code_idx
+    if self.four_ab_rsf_zeros is not None:
+      dict["fourAbRsfZeros"] = self.four_ab_rsf_zeros
+    if self.four_ab_msr is not None:
+      dict["fourAbMsr"] = self.four_ab_msr
+    if self.four_ab_rif_length is not None:
+      dict["fourAbRifLength"] = self.four_ab_rif_length
+    if self.four_ab_report_mode is not None:
+      dict["fourAbReportMode"] = self.four_ab_report_mode
+    if self.four_ab_device_irk is not None:
+      dict["fourAbDeviceIrk"] = self.four_ab_device_irk
+    if self.four_ab_dst_irk is not None:
+      dict["fourAbDstIrk"] = self.four_ab_dst_irk
+    if self.four_ab_dst_rpa_prand is not None:
+      dict["fourAbDstRpaPrand"] = self.four_ab_dst_rpa_prand
     return dict
 
   def update(self, **kwargs: Any):

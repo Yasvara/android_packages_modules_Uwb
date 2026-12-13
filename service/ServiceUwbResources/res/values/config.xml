@@ -183,6 +183,9 @@
     configured for the CCC ranging session. -->
     <bool name = "ccc_absolute_uwb_initiation_time_enabled">false</bool>
 
+    <!-- Minimum UWB initiation time in milliseconds defined by device OEM. -->
+    <integer name="ccc_min_uwb_initiation_time_ms">0</integer>
+
     <!-- Whether to use location APIs in the algorithm to determine country code or not.
     If disabled, will use other sources (telephony, wifi, etc) to determine device location for
     UWB regulatory purposes.
@@ -230,6 +233,9 @@
      If enabled, the response will be parsed into version 2 if uci major version is 2.0. -->
     <bool name = "is_multicast_list_update_rsp_v2_supported">false</bool>
 
+    <!-- Whether dynamic ranging round indexes update for DL-TDoA is supported. -->
+    <bool name="config_isDlTdoaRangingIndexesUpdateSupported">true</bool>
+
     <!-- List of MCC/MNC where OEM default country code is used as an override.
     This is a array of MCC/MNC values, where each value is a 3-digit string (only MCC)
     or a 5/6-digit string (MCC + MNC). -->
@@ -268,6 +274,9 @@
     <!-- Whether AOSP timesync implementation is supported -->
     <bool name = "aosp_timesync_supported">true</bool>
 
+    <!-- Whether clock skew measurement is available for timesync -->
+    <bool name="clock_skew_measurement_availability">false</bool>
+
     <!-- Device with high uncertainty for timesync. 255 is max, set it to 0 if timesync is reliable.
     Value [µsec] = 2^(timesync_uncertainty_override/8)
     -->
@@ -297,12 +306,41 @@
         <item>CS</item>
         <item>RTT</item>
         <item>RSSI</item>
+        <item>UWB_4AB_NB_MMS</item>
         <!--item>RTT_STATION</item-->
     </string-array>
 
     <!-- The minimum guaranteed delay in milliseconds between a received Rtt ranging result and the
     next Rtt ranging request. (This does not apply on periodic Nan-Rtt ranging)-->
     <integer name="rtt_ranging_request_delay">1000</integer>
+
+    <!-- The lower threshold in centimeters for UWB swap (Make-Before-Break). -->
+    <integer name="uwb_engine_lower_swap_threshold_cm">600</integer>
+
+    <!-- The upper threshold in centimeters for UWB swap (Make-Before-Break). -->
+    <integer name="uwb_engine_upper_swap_threshold_cm">1500</integer>
+
+    <!-- How long to wait after starting UWB before it is deemed to have failed (Make-Before-Break),
+    in milliseconds. A value of 0 disables this failure check.-->
+    <integer name="uwb_engine_uwb_start_timeout_ms">0</integer>
+
+    <!-- How long to wait after starting the alternate technology before it is deemed to have failed
+    (Make-Before-Break), in milliseconds. A value of 0 disables this failure check. -->
+    <integer name="uwb_engine_alt_start_timeout_ms">10000</integer>
+
+    <!-- The lowest streak allowed (most consecutive ranging round failures) before UWB is deemed to
+    have failed (Make-Before-Break). A value of 0 disables this failure check. -->
+    <integer name="uwb_engine_uwb_min_allowed_streak">0</integer>
+
+    <!-- The lowest streak allowed (most consecutive ranging round failures) before the alternate
+    technology is deemed to have failed (Make-Before-Break). A value of 0 disables this failure
+    check. -->
+    <integer name="uwb_engine_alt_min_allowed_streak">-6</integer>
+
+    <!-- Whether BLE CS TAK authentication is enabled or not.
+    If disabled, BLE CS will not use TAK over L2CAP.
+    -->
+    <bool name="ble_cs_tak_enabled">false</bool>
 
     <!-- ===== End of ranging stack overlay definitions ===== -->
 </resources>

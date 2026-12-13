@@ -1,6 +1,7 @@
 """Uwb base test."""
 
 import logging
+import os
 import re
 
 from mobly import base_test
@@ -25,8 +26,11 @@ class UwbBaseTest(base_test.BaseTestClass):
       ad.load_snippet("uwb", "com.google.snippet.uwb")
       ad.load_snippet("bluetooth", "com.google.snippet.bluetooth")
 
+    self.initial_uwb_states = {ad: uwb_test_utils.get_uwb_state(ad)
+                               for ad in self.android_devices}
     for ad in self.android_devices:
-      uwb_test_utils.request_hw_enable_if_required(ad)
+      uwb_test_utils.set_uwb_state(ad, True)
+      uwb_test_utils.request_hw_enable_if_required(ad, True)
       uwb_test_utils.initialize_uwb_country_code_if_not_set(ad)
 
   def setup_test(self):
@@ -42,12 +46,22 @@ class UwbBaseTest(base_test.BaseTestClass):
 
   def teardown_class(self):
     for ad in self.android_devices:
-      if ad.uwb.isUwbHwIdleTurnOffEnabled():
-        ad.uwb.requestUwbHwEnabled(False)
+      uwb_test_utils.request_hw_enable_if_required(ad, False)
+      uwb_test_utils.set_uwb_state(ad, self.initial_uwb_states[ad])
     super().teardown_class()
     self._record_all()
 
   def on_fail(self, record):
+    skip_bug_report = os.environ.get("SKIP_BUG_REPORT", "0").lower() in (
+        "1",
+        "true",
+    )
+    enable_log_upload = os.environ.get(
+        "ENABLE_ATEST_LOG_UPLOADING", "1"
+    ).lower() not in ("0", "false")
+    if skip_bug_report or not enable_log_upload:
+      logging.info("Skipping bug report generation on failure.")
+      return
     test_name = record.test_name
     # Single device test
     if hasattr(self, "dut"):

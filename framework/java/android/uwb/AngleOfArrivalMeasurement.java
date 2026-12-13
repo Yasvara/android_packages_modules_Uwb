@@ -26,8 +26,6 @@ import java.util.Objects;
 
 /**
  * Represents an angle of arrival measurement between two devices using Ultra Wideband
- *
- * @hide
  */
 @SystemApi
 public final class AngleOfArrivalMeasurement implements Parcelable {
@@ -76,9 +74,6 @@ public final class AngleOfArrivalMeasurement implements Parcelable {
         return mAltitudeAngleMeasurement;
     }
 
-    /**
-     * @hide
-     */
     @Override
     public boolean equals(Object obj) {
         if (this == obj) {
@@ -93,9 +88,6 @@ public final class AngleOfArrivalMeasurement implements Parcelable {
         return false;
     }
 
-    /**
-     * @hide
-     */
     @Override
     public int hashCode() {
         return Objects.hash(mAzimuthAngleMeasurement, mAltitudeAngleMeasurement);
@@ -117,9 +109,15 @@ public final class AngleOfArrivalMeasurement implements Parcelable {
                 @Override
                 public AngleOfArrivalMeasurement createFromParcel(Parcel in) {
                     Builder builder =
-                            new Builder(in.readParcelable(AngleMeasurement.class.getClassLoader()));
+                            new Builder(
+                                    in.readParcelable(
+                                            AngleMeasurement.class.getClassLoader(),
+                                            AngleMeasurement.class));
 
-                    builder.setAltitude(in.readParcelable(AngleMeasurement.class.getClassLoader()));
+                    builder.setAltitude(
+                            in.readParcelable(
+                                    AngleMeasurement.class.getClassLoader(),
+                                    AngleMeasurement.class));
 
                     return builder.build();
                 }
@@ -130,7 +128,6 @@ public final class AngleOfArrivalMeasurement implements Parcelable {
                 }
             };
 
-    /** @hide **/
     @Override
     public String toString() {
         return "AngleOfArrivalMeasurement["

@@ -29,7 +29,6 @@ import static org.mockito.Mockito.when;
 
 import android.os.RemoteException;
 import android.ranging.IRangingCapabilitiesCallback;
-
 import androidx.test.filters.SmallTest;
 
 import com.android.server.ranging.CapabilitiesProvider.CapabilitiesAdapter;
@@ -165,5 +164,36 @@ public class CapabilitiesProviderTest {
 
         verify(mMockCallback, times(1 + mMockAdapters.size())).onRangingCapabilities(any());
         verify(anotherMockCallback, times(1 + mMockAdapters.size())).onRangingCapabilities(any());
+    }
+
+    @Test
+    public void shouldNot_reinitializeAdaptersWhenDumped() throws RemoteException {
+        registerInitialCallback();
+
+        for (RangingTechnology technology : RangingTechnology.TECHNOLOGIES) {
+            verify(mMockInjector, times(1))
+                    .createCapabilitiesAdapter(eq(technology), any());
+        }
+
+        mCapabilitiesProvider.dump(
+                null,
+                new java.io.PrintWriter(new java.io.ByteArrayOutputStream()),
+                null);
+
+        for (RangingTechnology technology : RangingTechnology.TECHNOLOGIES) {
+            verify(mMockInjector, times(1))
+                    .createCapabilitiesAdapter(eq(technology), any());
+        }
+    }
+
+    @Test
+    public void should_shutdownAdaptersAndClearStateWhenShutdown() throws RemoteException {
+        registerInitialCallback();
+
+        mCapabilitiesProvider.shutdown();
+
+        for (CapabilitiesAdapter adapter : mMockAdapters.values()) {
+            verify(adapter).shutdown();
+        }
     }
 }

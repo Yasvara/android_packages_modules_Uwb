@@ -29,8 +29,6 @@ import java.util.Objects;
  *
  * <p>The actual angle is interpreted as:
  *   {@link #getRadians()} +/- {@link #getErrorRadians()} ()} at {@link #getConfidenceLevel()}
- *
- * @hide
  */
 @SystemApi
 public final class AngleMeasurement implements Parcelable {
@@ -104,9 +102,6 @@ public final class AngleMeasurement implements Parcelable {
         return mConfidenceLevel;
     }
 
-    /**
-     * @hide
-    */
     @Override
     public boolean equals(Object obj) {
         if (this == obj) {
@@ -122,9 +117,6 @@ public final class AngleMeasurement implements Parcelable {
         return false;
     }
 
-    /**
-     * @hide
-     */
     @Override
     public int hashCode() {
         return Objects.hash(mRadians, mErrorRadians, mConfidenceLevel);
@@ -155,7 +147,6 @@ public final class AngleMeasurement implements Parcelable {
                 }
     };
 
-    /** @hide **/
     @Override
     public String toString() {
         return "AngleMeasurement["

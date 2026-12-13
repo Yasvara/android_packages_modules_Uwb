@@ -17,13 +17,16 @@
 package com.android.server.ranging.session;
 
 import android.ranging.RangingConfig;
+import android.ranging.RangingData;
 import android.ranging.RangingDevice;
 import android.ranging.raw.RawResponderRangingConfig;
+import android.ranging.sensorfusion.Odometry;
 
 import androidx.annotation.NonNull;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.List;
 
 public interface RangingSession extends AutoCloseable {
     void start(@NonNull RangingConfig params);
@@ -36,7 +39,13 @@ public interface RangingSession extends AutoCloseable {
 
     void reconfigureInterval(int intervalSkipCount);
 
+    void updateRangingRoundsDtTag(byte[] rangingRoundIndexes);
+
     void appForegroundStateUpdated(boolean appInForeground);
+
+    void injectDataForTesting(RangingDevice device, List<RangingData> dataList);
+
+    void addOdometry(@NonNull Odometry odometry);
 
     @Override
     void close();

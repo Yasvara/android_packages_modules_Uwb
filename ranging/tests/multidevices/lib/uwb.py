@@ -1,5 +1,7 @@
 """Class for UWB ranging parameters for testing."""
 
+# pylint: skip-file
+
 import dataclasses
 from enum import IntEnum
 from typing import List, Optional
@@ -12,6 +14,7 @@ class ConfigId(IntEnum):
   PROVISIONED_MULTICAST_DS_TWR = 4
   PROVISIONED_INDIVIDUAL_MULTICAST_DS_TWR = 5
   PROVISIONED_UNICAST_DS_TWR_VERY_FAST = 6
+  UWB_4AB_NB_MMS = 7
 
 
 class RangingUpdateRate(IntEnum):
@@ -23,6 +26,13 @@ class RangingUpdateRate(IntEnum):
 class SlotDuration(IntEnum):
   MILLIS_1 = 1
   MILLIS_2 = 2
+
+
+class LineOfSight(IntEnum):
+  """Class for Line of sight values."""
+  LOS = 0
+  NLOS = 1
+  LOS_UNDETERMINED = 0xFF
 
 
 @dataclasses.dataclass(kw_only=True)

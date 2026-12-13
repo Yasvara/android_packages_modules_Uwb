@@ -39,7 +39,8 @@ import androidx.annotation.Nullable;
 
 import com.android.server.ranging.RangingInjector;
 import com.android.server.ranging.common.RangingUtils.InternalReason;
-import com.android.server.ranging.oob.packets.BleCsCapabilities;
+import com.android.server.ranging.oob.packets.BleCsCapabilitiesV1;
+import com.android.server.ranging.oob.packets.BleCsCapabilitiesV4;
 import com.android.server.ranging.oob.packets.BleCsConfiguration;
 import com.android.server.ranging.oob.packets.Capabilities;
 import com.android.server.ranging.oob.packets.Configuration;
@@ -108,13 +109,18 @@ public class CsConfigSelector extends ConfigurationManager.ConfigSelector {
             @NonNull RangingDevice peer, @NonNull Capabilities baseCapabilities,
             @NonNull com.android.server.ranging.oob.packets.DeviceType deviceType
     ) throws ConfigSelectionException {
-        if (!(baseCapabilities instanceof BleCsCapabilities capabilities)) {
+        byte[] address;
+        if (baseCapabilities instanceof BleCsCapabilitiesV1 capabilities) {
+            address = capabilities.getAddress();
+        } else if (baseCapabilities instanceof BleCsCapabilitiesV4 capabilities) {
+            address = capabilities.getAddress();
+        } else {
             throw new ConfigSelectionException(
                     "Peer " + peer + " expected CS capabilities but got " + baseCapabilities,
                     InternalReason.PEER_CAPABILITIES_MISMATCH);
         }
 
-        mPeerAddresses.put(peer, macAddressToString(capabilities.getAddress()));
+        mPeerAddresses.put(peer, macAddressToString(address));
     }
 
     @Override

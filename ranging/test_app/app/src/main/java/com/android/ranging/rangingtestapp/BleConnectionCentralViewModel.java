@@ -23,6 +23,7 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCallback;
 import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -46,8 +47,8 @@ import androidx.lifecycle.ViewModelProvider;
 import com.android.ranging.rangingtestapp.Constants.GattState;
 
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -68,6 +69,7 @@ public class BleConnectionCentralViewModel extends AndroidViewModel implements B
     private final MutableLiveData<List<String>> mConnectedDeviceAddresses = new MutableLiveData<>();
     private final MutableLiveData<GattState> mGattState = new MutableLiveData<>(GattState.DISCONNECTED);
     private String mTargetBtAddress = "";
+    private final Object mPsmLock = new Object();
     private CountDownLatch mPsmCountDownLatch = new CountDownLatch(1);
     private int mPsm = -1;
 
@@ -132,14 +134,23 @@ public class BleConnectionCentralViewModel extends AndroidViewModel implements B
 
     @Override
     public int waitForPsm() {
+        CountDownLatch latch;
+        synchronized (mPsmLock) {
+            latch = mPsmCountDownLatch;
+        }
         boolean success = false;
         try {
-            success = mPsmCountDownLatch.await(1, TimeUnit.MINUTES);
+            success = latch.await(1, TimeUnit.MINUTES);
         } catch (InterruptedException e) {
             printLog("Failed to wait for PSM" + e);
         }
         if (!success) printLog("Timed out waiting for PSM");
-        return mPsm;
+        synchronized (mPsmLock) {
+            int psm = mPsm;
+            mPsmCountDownLatch = new CountDownLatch(1);
+            mPsm = -1;
+            return psm;
+        }
     }
 
     void toggleScanConnect() {
@@ -162,20 +173,26 @@ public class BleConnectionCentralViewModel extends AndroidViewModel implements B
                         printLog(device.getName() + " is connected");
                         gatt.requestMtu(GATT_MTU_SIZE);
                         gatt.discoverServices();
-                        if (mTargetBtAddress.equals(device.getAddress())) {
-                            mTargetDevice.postValue(device);
-                        }
+                        mTargetBtAddress = device.getAddress();
+                        mTargetDevice.postValue(device);
                         mConnectedDevices.add(device);
                         mConnectedGatts.add(gatt);
                         mGattState.postValue(GattState.CONNECTED);
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         printLog("disconnected from " + device.getName());
                         gatt.close();
-                        if (mTargetBtAddress.equals(device.getAddress())) {
-                            mTargetDevice.postValue(null);
-                        }
                         mConnectedDevices.remove(device);
                         mConnectedGatts.remove(gatt);
+                        if (mTargetBtAddress.equals(device.getAddress())) {
+                            if (mConnectedDevices.isEmpty()) {
+                                mTargetBtAddress = "";
+                                mTargetDevice.postValue(null);
+                            } else {
+                                BluetoothDevice nextDevice = mConnectedDevices.iterator().next();
+                                mTargetBtAddress = nextDevice.getAddress();
+                                mTargetDevice.postValue(nextDevice);
+                            }
+                        }
                         if (mConnectedDevices.isEmpty()) {
                             mGattState.postValue(GattState.DISCONNECTED);
                         }
@@ -206,6 +223,15 @@ public class BleConnectionCentralViewModel extends AndroidViewModel implements B
                                     return;
                                 }
                                 gatt.setCharacteristicNotification(characteristic, true);
+                                BluetoothGattDescriptor descriptor =
+                                        characteristic.getDescriptor(BleConnection.CCCD_UUID);
+                                if (descriptor != null) {
+                                    descriptor.setValue(
+                                            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                                    gatt.writeDescriptor(descriptor);
+                                } else {
+                                    printLog("Failed to get CCCD descriptor");
+                                }
                             }
                         }
                     } else {
@@ -214,14 +240,21 @@ public class BleConnectionCentralViewModel extends AndroidViewModel implements B
                 }
 
                 @Override
-                public void onCharacteristicChanged(BluetoothGatt gatt,
-                        BluetoothGattCharacteristic characteristic, byte[] data) {
-                    printLog("GATT characteristics changed: " + characteristic + ", data: "
-                                 + Arrays.toString(data));
+                public void onCharacteristicChanged(
+                        BluetoothGatt gatt,
+                        BluetoothGattCharacteristic characteristic,
+                        byte[] data) {
+                    printLog(
+                            "GATT characteristics changed: "
+                                    + characteristic
+                                    + ", data: "
+                                    + Arrays.toString(data));
                     if (characteristic.getUuid().equals(Constants.OOB_PSM_CHARACTERISTICS)) {
-                        mPsm = ByteBuffer.wrap(data).getInt();
-                        printLog("Received PSM value " + mPsm);
-                        mPsmCountDownLatch.countDown();
+                        synchronized (mPsmLock) {
+                            mPsm = ByteBuffer.wrap(data).getInt();
+                            printLog("Received PSM value " + mPsm);
+                            mPsmCountDownLatch.countDown();
+                        }
                     }
                 }
             };

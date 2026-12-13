@@ -23,6 +23,8 @@ import android.util.Log;
 
 import com.android.uwb.resources.R;
 
+import java.util.Arrays;
+
 /**
  * This class allows getting all configurable flags from DeviceConfig.
  */
@@ -91,6 +93,8 @@ public class DeviceConfigFacade {
     private boolean mCccRangingStoppedParamsSendEnabled;
     // Flag to enable the UWB Initiation time as an absolute time, for a CCC ranging session.
     private boolean mCccAbsoluteUwbInitiationTimeEnabled;
+    // Minimum UWB initiation time in ms defined by device OEM.
+    private int mCccMinUwbInitiationTimeMs;
     // Flag to enable usage of location APIs for country code determination
     private boolean mLocationUseForCountryCodeEnabled;
     // Flag to disable UWB until first toggle
@@ -115,6 +119,8 @@ public class DeviceConfigFacade {
     private int mTimesyncBleTimeUncertainty;
     private boolean mTimesyncAccuracyVerified;
     private boolean mTimesyncBleTimeUncertaintyIncluded;
+    private boolean mClockSkewMeasurementAvailability;
+    private boolean mIsDlTdoaRangingIndexesUpdateSupported;
 
     public DeviceConfigFacade(Handler handler, Context context) {
         mContext = context;
@@ -294,6 +300,12 @@ public class DeviceConfigFacade {
                             R.bool.ccc_absolute_uwb_initiation_time_enabled)
             );
 
+            mCccMinUwbInitiationTimeMs = DeviceConfig.getInt(
+                    DeviceConfig.NAMESPACE_UWB,
+                    "ccc_min_uwb_initiation_time_ms",
+                    mContext.getResources().getInteger(R.integer.ccc_min_uwb_initiation_time_ms)
+            );
+
             mLocationUseForCountryCodeEnabled = DeviceConfig.getBoolean(
                     DeviceConfig.NAMESPACE_UWB,
                     "location_use_for_country_code_enabled",
@@ -336,6 +348,13 @@ public class DeviceConfigFacade {
                     DeviceConfig.NAMESPACE_UWB,
                     "fused_country_code_provider_enabled",
                     mContext.getResources().getBoolean(R.bool.fused_country_code_provider_enabled)
+            );
+
+            mIsDlTdoaRangingIndexesUpdateSupported = DeviceConfig.getBoolean(
+                    DeviceConfig.NAMESPACE_UWB,
+                    "config_isDlTdoaRangingIndexesUpdateSupported",
+                    mContext.getResources().getBoolean(
+                            R.bool.config_isDlTdoaRangingIndexesUpdateSupported)
             );
 
             // device config override with array is not supported, so just read the resource.
@@ -393,6 +412,12 @@ public class DeviceConfigFacade {
                     DeviceConfig.NAMESPACE_UWB,
                     "timesync_ble_uncertainty_included",
                     mContext.getResources().getBoolean(R.bool.timesync_ble_uncertainty_included)
+            );
+
+            mClockSkewMeasurementAvailability = DeviceConfig.getBoolean(
+                    DeviceConfig.NAMESPACE_UWB,
+                    "clock_skew_measurement_availability",
+                    mContext.getResources().getBoolean(R.bool.clock_skew_measurement_availability)
             );
 
             // A little parsing and cleanup:
@@ -453,6 +478,7 @@ public class DeviceConfigFacade {
             mPersistentCacheUseForCountryCodeEnabled = false;
             mHwIdleTurnOffEnabled = false;
             mFusedCountryCodeProviderEnabled = false;
+            mIsDlTdoaRangingIndexesUpdateSupported = true;
 
             // device config override with array is not supported, so just read the resource.
             mMccMncOemOverrideList = new String[]{};
@@ -466,6 +492,7 @@ public class DeviceConfigFacade {
             mTimesyncBleTimeUncertainty = 1000;
             mTimesyncAccuracyVerified = false;
             mTimesyncBleTimeUncertaintyIncluded = true;
+            mClockSkewMeasurementAvailability = false;
 
             // A little parsing and cleanup:
             mFrontAzimuthRadiansPerSecond = (float) Math.toRadians(frontAzimuthDegreesPerSecond);
@@ -857,5 +884,83 @@ public class DeviceConfigFacade {
 
     public boolean getBletimeUncertaintyIncluded() {
         return mTimesyncBleTimeUncertaintyIncluded;
+    }
+
+    public boolean isClockSkewMeasurementAvailable() {
+        return mClockSkewMeasurementAvailability;
+    }
+
+    /**
+     * Returns whether dynamic ranging round indexes update for DL-TDoA is supported.
+     */
+    public boolean isDlTdoaRangingIndexesUpdateSupported() {
+        return mIsDlTdoaRangingIndexesUpdateSupported;
+    }
+
+    public int getCccMinUwbInitiationTimeMs() {
+        return mCccMinUwbInitiationTimeMs;
+    }
+
+    @Override
+    public String toString() {
+        return "DeviceConfigFacade{"
+                + "mRangingResultLogIntervalMs=" + mRangingResultLogIntervalMs
+                + ", mDeviceErrorBugreportEnabled=" + mDeviceErrorBugreportEnabled
+                + ", mSessionInitErrorBugreportEnabled=" + mSessionInitErrorBugreportEnabled
+                + ", mBugReportMinIntervalMs=" + mBugReportMinIntervalMs
+                + ", mEnableFilters=" + mEnableFilters
+                + ", mFilterDistanceInliersPercent=" + mFilterDistanceInliersPercent
+                + ", mFilterDistanceWindow=" + mFilterDistanceWindow
+                + ", mFilterAngleInliersPercent=" + mFilterAngleInliersPercent
+                + ", mFilterAngleWindow=" + mFilterAngleWindow
+                + ", mPoseSourceType=" + mPoseSourceType
+                + ", mEnablePrimerEstElevation=" + mEnablePrimerEstElevation
+                + ", mEnablePrimerAoA=" + mEnablePrimerAoA
+                + ", mEnablePrimerFov=" + mEnablePrimerFov
+                + ", mPrimerFovDegree=" + mPrimerFovDegree
+                + ", mEnableBackAzimuth=" + mEnableBackAzimuth
+                + ", mEnableBackAzimuthMasking=" + mEnableBackAzimuthMasking
+                + ", mBackAzimuthWindow=" + mBackAzimuthWindow
+                + ", mFrontAzimuthRadiansPerSecond=" + mFrontAzimuthRadiansPerSecond
+                + ", mBackAzimuthRadiansPerSecond=" + mBackAzimuthRadiansPerSecond
+                + ", mMirrorScoreStdRadians=" + mMirrorScoreStdRadians
+                + ", mBackNoiseInfluenceCoeff=" + mBackNoiseInfluenceCoeff
+                + ", mPredictionTimeoutSeconds=" + mPredictionTimeoutSeconds
+                + ", mAdvertiseAoaCriteriaAngle=" + mAdvertiseAoaCriteriaAngle
+                + ", mAdvertiseTimeThresholdMillis=" + mAdvertiseTimeThresholdMillis
+                + ", mAdvertiseArraySizeToCheck=" + mAdvertiseArraySizeToCheck
+                + ", mAdvertiseArrayStartIndexToCalVariance="
+                + mAdvertiseArrayStartIndexToCalVariance
+                + ", mAdvertiseArrayEndIndexToCalVariance=" + mAdvertiseArrayEndIndexToCalVariance
+                + ", mAdvertiseTrustedVarianceValue=" + mAdvertiseTrustedVarianceValue
+                + ", mRxDataMaxPacketsToStore=" + mRxDataMaxPacketsToStore
+                + ", mBackgroundRangingEnabled=" + mBackgroundRangingEnabled
+                + ", mRangingErrorStreakTimerEnabled=" + mRangingErrorStreakTimerEnabled
+                + ", mCccRangingStoppedParamsSendEnabled=" + mCccRangingStoppedParamsSendEnabled
+                + ", mCccAbsoluteUwbInitiationTimeEnabled=" + mCccAbsoluteUwbInitiationTimeEnabled
+                + ", mCccMinUwbInitiationTimeMs=" + mCccMinUwbInitiationTimeMs
+                + ", mLocationUseForCountryCodeEnabled=" + mLocationUseForCountryCodeEnabled
+                + ", mUwbDisabledUntilFirstToggle=" + mUwbDisabledUntilFirstToggle
+                + ", mCccSupportedSyncCodesLittleEndian=" + mCccSupportedSyncCodesLittleEndian
+                + ", mCccSupportedRangeDataNtfConfig=" + mCccSupportedRangeDataNtfConfig
+                + ", mPersistentCacheUseForCountryCodeEnabled="
+                + mPersistentCacheUseForCountryCodeEnabled
+                + ", mHwIdleTurnOffEnabled=" + mHwIdleTurnOffEnabled
+                + ", mFusedCountryCodeProviderEnabled=" + mFusedCountryCodeProviderEnabled
+                + ", mMccMncOemOverrideList=" + Arrays.toString(mMccMncOemOverrideList)
+                + ", mIsRandomHopmodekeySupported=" + mIsRandomHopmodekeySupported
+                + ", mFiraExtensionForCCCSupported=" + mFiraExtensionForCCCSupported
+                + ", mIs16ByteHopmodekeyEnabled=" + mIs16ByteHopmodekeyEnabled
+                + ", mIsAndroidSpecificTimesyncSupported=" + mIsAndroidSpecificTimesyncSupported
+                + ", mIsAospTimesyncSupported=" + mIsAospTimesyncSupported
+                + ", mTimesyncUncertainty=" + mTimesyncUncertainty
+                + ", mTimesyncDeviceOffset=" + mTimesyncDeviceOffset
+                + ", mTimesyncClockSkewPpm=" + mTimesyncClockSkewPpm
+                + ", mTimesyncBleTimeUncertainty=" + mTimesyncBleTimeUncertainty
+                + ", mTimesyncAccuracyVerified=" + mTimesyncAccuracyVerified
+                + ", mTimesyncBleTimeUncertaintyIncluded=" + mTimesyncBleTimeUncertaintyIncluded
+                + ", mIsDlTdoaRangingIndexesUpdateSupported="
+                + mIsDlTdoaRangingIndexesUpdateSupported
+                + '}';
     }
 }

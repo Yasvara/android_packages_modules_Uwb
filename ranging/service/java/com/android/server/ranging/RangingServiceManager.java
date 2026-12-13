@@ -32,6 +32,7 @@ import android.ranging.MotionState;
 import android.ranging.RangingConfig;
 import android.ranging.RangingData;
 import android.ranging.RangingDevice;
+import android.ranging.RangingManager;
 import android.ranging.RangingPreference;
 import android.ranging.RangingSession.Callback;
 import android.ranging.SessionConfig;
@@ -43,6 +44,7 @@ import android.ranging.oob.OobResponderRangingConfig;
 import android.ranging.raw.RawDtTagRangingConfig;
 import android.ranging.raw.RawInitiatorRangingConfig;
 import android.ranging.raw.RawResponderRangingConfig;
+import android.ranging.sensorfusion.Odometry;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -81,7 +83,10 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
         TASK_STOP_RANGING(2),
         TASK_ADD_DEVICE(3),
         TASK_REMOVE_DEVICE(4),
-        TASK_RECONFIGURE_INTERVAL(5);
+        TASK_RECONFIGURE_INTERVAL(5),
+        TASK_UPDATE_RANGING_ROUNDS(6),
+        TASK_INJECT_DATA(7),
+        TASK_ADD_ODOMETRY(8);
 
         private final int mVal;
 
@@ -196,9 +201,19 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
     public void reconfigureInterval(SessionHandle handle, int intervalSkipCount) {
         if (!mSessions.containsKey(handle)) {
             Log.e(TAG, "Failed to reconfigure ranging interval. Ranging session not found");
+            return;
         }
         mRangingTaskManager.enqueueTask(RangingTask.TASK_RECONFIGURE_INTERVAL,
                 mSessions.get(handle), intervalSkipCount);
+    }
+
+    public void updateRangingRoundsDtTag(SessionHandle handle, byte[] rangingRoundIndexes) {
+        if (!mSessions.containsKey(handle)) {
+            Log.e(TAG, "Failed to update ranging rounds. Ranging session not found");
+            return;
+        }
+        mRangingTaskManager.enqueueTask(RangingTask.TASK_UPDATE_RANGING_ROUNDS,
+                new DtRangingRoundIndexesUpdate(mSessions.get(handle), rangingRoundIndexes));
     }
 
     public void stopRanging(SessionHandle handle) {
@@ -210,14 +225,55 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
         mRangingTaskManager.enqueueTask(RangingTask.TASK_STOP_RANGING, session);
     }
 
+    public void addOdometry(SessionHandle handle, Odometry odometry) {
+        if (!mSessions.containsKey(handle)) {
+            Log.e(TAG, "Failed to add odometry. Ranging session not found");
+            return;
+        }
+        mRangingTaskManager.enqueueTask(
+                RangingTask.TASK_ADD_ODOMETRY,
+                new RangingTaskManager.AddOdometryArgs(mSessions.get(handle), odometry));
+    }
+
     /**
-     * Received data from the peer device.
+     * Injects simulated ranging data into a specific ranging session for a peer device.
      *
-     * @param oobHandle unique session/device pair identifier.
-     * @param data      payload
+     * @param handle unique identifier for the ranging session.
+     * @param device the peer device associated with the injected data.
+     * @param data   list of simulated ranging data to inject.
      */
+    public void injectDataForTesting(SessionHandle handle, RangingDevice device,
+            List<RangingData> data) {
+        RangingSession session = mSessions.get(handle);
+        if (session == null) {
+            Log.e(TAG, "injectDataForTesting for nonexistent session");
+            return;
+        }
+        mRangingTaskManager.enqueueTask(RangingTask.TASK_INJECT_DATA,
+                new RangingTaskManager.InjectDataArgs(session, device, data));
+    }
+
+    /**
+     * Updates the application foreground state for a specific ranging session.
+     * <p>
+     * This method is intended exclusively for testing purposes to simulate application lifecycle
+     * transitions between foreground and background states.
+     *
+     * @param handle          unique identifier for the ranging session.
+     * @param appInForeground true if the application is in the foreground, false otherwise.
+     */
+    public void updateForegroundStateForTesting(SessionHandle handle, boolean appInForeground) {
+        if (!mSessions.containsKey(handle)) {
+            Log.e(TAG, "Failed to update app foreground state. Ranging session not found");
+            return;
+        }
+        mRangingTaskManager.post(
+                () -> mSessions.get(handle).appForegroundStateUpdated(appInForeground));
+    }
+
     public void oobDataReceived(OobHandle oobHandle, byte[] data) {
-        mRangingInjector.getOobController().handleOobDataReceived(oobHandle, data);
+        mRangingTaskManager.post(
+                () -> mRangingInjector.getOobController().handleOobDataReceived(oobHandle, data));
     }
 
     /**
@@ -226,7 +282,8 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
      * @param oobHandle unique session/device pair identifier.
      */
     public void deviceOobDisconnected(OobHandle oobHandle) {
-        mRangingInjector.getOobController().handleOobDeviceDisconnected(oobHandle);
+        mRangingTaskManager.post(
+                () -> mRangingInjector.getOobController().handleOobDeviceDisconnected(oobHandle));
     }
 
     /**
@@ -235,7 +292,8 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
      * @param oobHandle unique session/device pair identifier.
      */
     public void deviceOobReconnected(OobHandle oobHandle) {
-        mRangingInjector.getOobController().handleOobDeviceReconnected(oobHandle);
+        mRangingTaskManager.post(
+                () -> mRangingInjector.getOobController().handleOobDeviceReconnected(oobHandle));
     }
 
     /**
@@ -244,7 +302,8 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
      * @param oobHandle unique session/device pair identifier.
      */
     public void deviceOobClosed(OobHandle oobHandle) {
-        mRangingInjector.getOobController().handleOobClosed(oobHandle);
+        mRangingTaskManager.post(
+                () -> mRangingInjector.getOobController().handleOobClosed(oobHandle));
     }
 
     /**
@@ -263,12 +322,19 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
     public class SessionListener implements IBinder.DeathRecipient {
         private final SessionHandle mSessionHandle;
         private final IRangingCallbacks mRangingCallbacks;
+        private final AttributionSource mAttributionSource;
         private final SessionTelemetryLogger mTelemetryLogger;
         private final StateMachine<State> mStateMachine;
+        private boolean mRangingPermissionStarted = false;
+        private boolean mLocationPermissionStarted = false;
 
-        SessionListener(SessionHandle sessionHandle, IRangingCallbacks callbacks) {
+        SessionListener(
+                SessionHandle sessionHandle,
+                IRangingCallbacks callbacks,
+                AttributionSource attributionSource) {
             mSessionHandle = sessionHandle;
             mRangingCallbacks = callbacks;
+            mAttributionSource = attributionSource;
             mStateMachine = new StateMachine<>(State.CLOSED);
             try {
                 mRangingCallbacks.asBinder().linkToDeath(this, 0);
@@ -339,6 +405,31 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
         public void onResults(
                 @NonNull RangingDevice peer, @NonNull RangingData data
         ) {
+            boolean permissionGranted = true;
+            if (data.getRangingTechnology() == RangingManager.LOCATION) {
+                if (!mLocationPermissionStarted) {
+                    permissionGranted = mRangingInjector
+                            .checkLocationPermissionForStartDataDelivery(
+                                    mAttributionSource, "ranging location result");
+                    if (permissionGranted) {
+                        mLocationPermissionStarted = true;
+                    }
+                }
+            } else {
+                if (!mRangingPermissionStarted) {
+                    permissionGranted = mRangingInjector
+                            .checkRangingPermissionForStartDataDelivery(
+                                    mAttributionSource, "ranging result");
+                    if (permissionGranted) {
+                        mRangingPermissionStarted = true;
+                    }
+                }
+            }
+            if (!permissionGranted) {
+                Log.e(TAG, "Not delivering results because of permission denial, technology: "
+                        + data.getRangingTechnology() + ", session: " + mSessionHandle);
+                return;
+            }
             try {
                 mRangingCallbacks.onResults(mSessionHandle, peer, data);
             } catch (RemoteException e) {
@@ -346,8 +437,30 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
             }
         }
 
+        public void onSensorFusionFailed(int reason) {
+            try {
+                mRangingCallbacks.onSensorFusionFailed(mSessionHandle, reason);
+            } catch (RemoteException e) {
+                Log.e(TAG, "onSensorFusionFailed callback failed: " + e);
+            }
+        }
+
         public void onDlTdoaResults(@NonNull RangingDevice peer,
                 @NonNull DlTdoaMeasurement measurement) {
+            boolean permissionGranted = true;
+            if (!mLocationPermissionStarted) {
+                permissionGranted = mRangingInjector
+                        .checkLocationPermissionForStartDataDelivery(
+                                mAttributionSource, "ranging DL-TDoA result");
+                if (permissionGranted) {
+                    mLocationPermissionStarted = true;
+                }
+            }
+            if (!permissionGranted) {
+                Log.e(TAG, "Not delivering DL-TDoA results because of location permission"
+                        + " denial, session: " + mSessionHandle);
+                return;
+            }
             try {
                 mRangingCallbacks.onDlTdoaResults(mSessionHandle, peer, measurement);
             } catch (RemoteException e) {
@@ -355,8 +468,25 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
             }
         }
 
+        public void onRangingRoundsUpdateDtTagStatus(@NonNull byte[] rangingRoundIndexes) {
+            try {
+                mRangingCallbacks.onRangingRoundsUpdateDtTagStatus(mSessionHandle,
+                        rangingRoundIndexes);
+            } catch (RemoteException e) {
+                Log.e(TAG, "onRangingRoundsUpdateDtTagStatus callback failed: " + e);
+            }
+        }
+
         public synchronized void onSessionClosed(@InternalReason int reason) {
             Log.v(TAG, "onSessionClosed reason " + reason);
+            if (mRangingPermissionStarted) {
+                mRangingInjector.finishRangingPermissionForDataDelivery(mAttributionSource);
+                mRangingPermissionStarted = false;
+            }
+            if (mLocationPermissionStarted) {
+                mRangingInjector.finishLocationPermissionForDataDelivery(mAttributionSource);
+                mLocationPermissionStarted = false;
+            }
             RangingSession rangingSession = mSessions.remove(mSessionHandle);
             if (rangingSession == null) {
                 Log.w(TAG, "onSessionClosed for already closed session: " + mSessionHandle);
@@ -457,16 +587,37 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
                     RangingSession session = (RangingSession) msg.obj;
                     session.reconfigureInterval(msg.arg1);
                 }
+                case TASK_UPDATE_RANGING_ROUNDS -> {
+                    DtRangingRoundIndexesUpdate dtRangingRoundIndexesUpdate =
+                            (DtRangingRoundIndexesUpdate) msg.obj;
+                    dtRangingRoundIndexesUpdate.mSession.updateRangingRoundsDtTag(
+                            dtRangingRoundIndexesUpdate.mRangingRoundIndexes);
+                }
+                case TASK_INJECT_DATA -> {
+                    InjectDataArgs args = (InjectDataArgs) msg.obj;
+                    args.session.injectDataForTesting(args.device, args.data);
+                }
+                case TASK_ADD_ODOMETRY -> {
+                    AddOdometryArgs args = (AddOdometryArgs) msg.obj;
+                    args.session.addOdometry(args.odometry);
+                }
             }
         }
+
+        public record InjectDataArgs(
+                RangingSession session,
+                RangingDevice device,
+                List<RangingData> data
+        ) {
+        }
+
+        public record AddOdometryArgs(RangingSession session, Odometry odometry) {}
 
         public record StartRangingArgs(
                 AttributionSource attributionSource,
                 SessionHandle handle,
                 RangingPreference preference,
-                IRangingCallbacks callbacks
-        ) {
-        }
+                IRangingCallbacks callbacks) {}
 
         public void handleStartRanging(StartRangingArgs args) {
             SessionConfig sessionConfig = args.preference().getSessionConfig();
@@ -474,7 +625,8 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
             mRangingInjector.getTelemetryManager().registerLogger(
                     args.handle, args.preference.getDeviceRole(),
                     baseParams.getRangingSessionType(), args.attributionSource);
-            SessionListener listener = new SessionListener(args.handle, args.callbacks);
+            SessionListener listener = new SessionListener(
+                    args.handle, args.callbacks, args.attributionSource);
 
             switch (baseParams) {
                 case RawDtTagRangingConfig params -> startSession(params, args,
@@ -534,6 +686,17 @@ public final class RangingServiceManager implements ActivityManager.OnUidImporta
             mSession = session;
             mRangingDevice = device;
         }
+    }
+
+    public static final class DtRangingRoundIndexesUpdate {
+        public final RangingSession mSession;
+        public final byte[] mRangingRoundIndexes;
+
+        public DtRangingRoundIndexesUpdate(RangingSession session, byte[] rangingRoundIndexes) {
+            mSession = session;
+            mRangingRoundIndexes = rangingRoundIndexes;
+        }
+
     }
 
     public void dump(FileDescriptor fd, PrintWriter pw, String[] args) {

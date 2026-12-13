@@ -25,6 +25,7 @@ import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.RadioGroup;
 import android.widget.Spinner;
 import android.widget.TextView;
 
@@ -54,6 +55,7 @@ public class InitiatorFragment extends Fragment {
     private LinearLayout mDistanceViewLayout;
 
     private BleConnectionCentralViewModel mBleConnectionViewModel;
+    private WifiMdnsCentralViewModel mWifiMdnsCentralViewModel;
     private DistanceMeasurementViewModel mDistanceMeasurementViewModel;
     private LoggingListener mLoggingListener;
 
@@ -108,19 +110,73 @@ public class InitiatorFragment extends Fragment {
                         new BleConnectionCentralViewModel.Factory(
                                 requireActivity().getApplication(), mLoggingListener))
                         .get(BleConnectionCentralViewModel.class);
+        mWifiMdnsCentralViewModel =
+                new ViewModelProvider(this,
+                        new WifiMdnsCentralViewModel.Factory(
+                                requireActivity().getApplication(), mLoggingListener))
+                        .get(WifiMdnsCentralViewModel.class);
         mDistanceMeasurementViewModel = new ViewModelProvider(
                 this,
                 new DistanceMeasurementViewModel.Factory(
                         requireActivity(), mBleConnectionViewModel,
                         mLoggingListener, false))
                 .get(DistanceMeasurementViewModel.class);
+
+        Button btnInfoOob = view.findViewById(R.id.btn_info_oob);
+        if (btnInfoOob != null) {
+            btnInfoOob.setOnClickListener(
+                    v -> Constants.showOobHelpDialog(requireContext()));
+        }
+
+        RadioGroup radioGroupTransport = view.findViewById(R.id.radio_group_transport);
+        radioGroupTransport.setOnCheckedChangeListener((group, checkedId) -> {
+            FragmentTransaction tx = getChildFragmentManager().beginTransaction();
+            if (checkedId == R.id.radio_wifi) {
+                tx.replace(R.id.init_ble_connection_container,
+                        new WifiMdnsCentralFragment()).commit();
+                mDistanceMeasurementViewModel.setTransportType(
+                        Constants.TransportType.WIFI_MDNS);
+                mButton.setEnabled(mWifiMdnsCentralViewModel.getSocketState().getValue()
+                        == Constants.SocketState.CONNECTED);
+            } else {
+                tx.replace(R.id.init_ble_connection_container,
+                        new BleConnectionCentralFragment()).commit();
+                mDistanceMeasurementViewModel.setTransportType(
+                        Constants.TransportType.BLE);
+                mButton.setEnabled(
+                        mBleConnectionViewModel.getTargetDevice().getValue() != null);
+            }
+        });
+        int savedTransport = SessionStatePersistence.getInitiatorTransport(
+                requireContext(), R.id.radio_ble);
+        radioGroupTransport.check(savedTransport);
+
+        mWifiMdnsCentralViewModel.getSocketState().observe(
+                getViewLifecycleOwner(), state -> {
+                    if (radioGroupTransport.getCheckedRadioButtonId() == R.id.radio_wifi) {
+                        if (state == Constants.SocketState.CONNECTED) {
+                            mDistanceMeasurementViewModel.setWifiMdnsPeer(
+                                    mWifiMdnsCentralViewModel.getPeerIp(),
+                                    mWifiMdnsCentralViewModel.getPort());
+                            mDistanceMeasurementViewModel.setWifiMdnsTransportHandle(
+                                    mWifiMdnsCentralViewModel.getTransportHandle());
+                            mButton.setEnabled(true);
+                        } else {
+                            mDistanceMeasurementViewModel.setWifiMdnsTransportHandle(null);
+                            mButton.setEnabled(false);
+                        }
+                    }
+                });
+
         mBleConnectionViewModel
                 .getTargetDevice()
                 .observe(
                         getViewLifecycleOwner(),
                         targetDevice -> {
                             mDistanceMeasurementViewModel.setTargetDevice(targetDevice);
-                            mButton.setEnabled(true);
+                            if (radioGroupTransport.getCheckedRadioButtonId() != R.id.radio_wifi) {
+                                mButton.setEnabled(true);
+                            }
                         });
 
         mDistanceMeasurementViewModel
@@ -162,9 +218,45 @@ public class InitiatorFragment extends Fragment {
                                             + " m");
                         });
 
-        mTechnologyArrayAdapter.addAll(mDistanceMeasurementViewModel.getSupportedTechnologies());
+        mDistanceMeasurementViewModel
+                .getSupportedTechnologiesLiveData()
+                .observe(
+                        getViewLifecycleOwner(),
+                        technologies -> {
+                            String currentSelection =
+                                    mSpinnerTechnology.getSelectedItem() != null
+                                            ? mSpinnerTechnology.getSelectedItem().toString()
+                                            : null;
+
+                            if (currentSelection == null) {
+                                currentSelection = SessionStatePersistence
+                                        .getInitiatorTech(requireContext(), "UWB");
+                            }
+
+                            mTechnologyArrayAdapter.clear();
+                            mTechnologyArrayAdapter.addAll(technologies);
+
+                            if (currentSelection != null) {
+                                int index = mTechnologyArrayAdapter.getPosition(currentSelection);
+                                if (index >= 0) {
+                                    mSpinnerTechnology.setSelection(index);
+                                }
+                            }
+                        });
         mFreqArrayAdapter.addAll(mDistanceMeasurementViewModel.getMeasurementFreqs());
+        String savedFreq = SessionStatePersistence.getInitiatorFreq(requireContext(), "HIGH");
+        int freqPos = mFreqArrayAdapter.getPosition(savedFreq);
+        if (freqPos >= 0) {
+            mSpinnerFreq.setSelection(freqPos);
+        }
+
         mDurationArrayAdapter.addAll(mDistanceMeasurementViewModel.getMeasurementDurations());
+        int savedDuration = SessionStatePersistence.getInitiatorDuration(requireContext(), 1000);
+        int durationPos = mDurationArrayAdapter.getPosition(String.valueOf(savedDuration));
+        if (durationPos >= 0) {
+            mSpinnerDuration.setSelection(durationPos);
+        }
+
         mButton.setOnClickListener(
                 v -> {
                     String methodName = mSpinnerTechnology.getSelectedItem().toString();
@@ -174,6 +266,12 @@ public class InitiatorFragment extends Fragment {
                     if (TextUtils.isEmpty(methodName)) {
                         printLog("the device doesn't support any distance measurement methods.");
                     }
+                    SessionStatePersistence.saveInitiatorState(
+                            requireContext(),
+                            methodName,
+                            freq,
+                            duration,
+                            radioGroupTransport.getCheckedRadioButtonId());
 
                     mDistanceMeasurementViewModel.toggleStartStop(methodName, freq, duration);
                 });

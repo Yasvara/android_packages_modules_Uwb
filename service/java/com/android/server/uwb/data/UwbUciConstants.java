@@ -94,6 +94,16 @@ public class UwbUciConstants {
     public static final int REASON_ERROR_SESSION_KEY_NOT_FOUND = 0x2A;
     public static final int REASON_ERROR_SUB_SESSION_KEY_NOT_FOUND = 0x2B;
     public static final int REASON_SESSION_STOPPED_DUE_TO_MAX_STS_INDEX_VALUE = 0xA2;
+    public static final int REASON_ERROR_UWB_INITIATION_TIME_EXPIRED =
+            FiraParams.STATE_CHANGE_REASON_CODE_ERROR_UWB_INITIATION_TIME_EXPIRED;
+    public static final int REASON_ERROR_HUS_INVALID_SLOT_DURATION =
+            FiraParams.STATE_CHANGE_REASON_CODE_ERROR_HUS_INVALID_SLOT_DURATION;
+    public static final int REASON_ERROR_STATUS_CMT3_SEGMENTATION_NOT_POSSIBLE =
+            FiraParams.STATE_CHANGE_REASON_CODE_ERROR_STATUS_CMT3_SEGMENTATION_NOT_POSSIBLE;
+    public static final int REASON_ERROR_HOPPING_NOT_ALLOWED_ON_REF_SESSION =
+            FiraParams.STATE_CHANGE_REASON_CODE_ERROR_HOPPING_NOT_ALLOWED_ON_REF_SESSION;
+    public static final int REASON_ERROR_BLOCK_STRIDING_NOT_ALLOWED_ON_REF_SESSION =
+            FiraParams.STATE_CHANGE_REASON_CODE_ERROR_BLOCK_STRIDING_NOT_ALLOWED_ON_REF_SESSION;
     /* Vendor Specific reason codes */
     public static final int REASON_REGULATION_UWB_OFF =
             UwbVendorReasonCodes.REASON_REGULATION_UWB_OFF;
@@ -196,6 +206,7 @@ public class UwbUciConstants {
     public static final byte RANGING_MEASUREMENT_TYPE_DL_TDOA = 0x02;
     public static final byte RANGING_MEASUREMENT_TYPE_OWR_AOA = 0x03;
     public static final byte RANGING_MEASUREMENT_TYPE_DL_TDOA_V2 = 0x06;
+    public static final int RANGING_MEASUREMENT_TYPE_UWB_4AB_NB_MMS = 255;
 
     public static final byte MAC_ADDRESSING_MODE_SHORT = 0x00;
     public static final byte MAC_ADDRESSING_MODE_EXTENDED = 0x01;
@@ -301,7 +312,7 @@ public class UwbUciConstants {
             FiraParams.STATUS_CODE_DATA_TRANSFER_NTF_STATUS_ERROR_RANGING_ROUND_IS_SUSPENDED;
 
     /**
-     * Table TBD: Status codes in the DATA_TRANSFER_PHASE_CONFIGURATION_NTF
+     * Table 60: Status codes in the DATA_TRANSFER_PHASE_CONFIGURATION_NTF
      */
     public static final int STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPCM_CONFIG_SUCCESS =
             FiraParams.STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPCM_CONFIG_SUCCESS;
@@ -309,6 +320,8 @@ public class UwbUciConstants {
             FiraParams.STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_ERROR_DUPLICATE_SLOT_ASSIGNMENT;
     public static final int STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_ERROR_DTPML_OVERSIZE =
             FiraParams.STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_ERROR_DTPML_OVERSIZE;
+    public static final int STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPML_REPETITION_DISABLED =
+            FiraParams.STATUS_CODE_DATA_TRANSFER_PHASE_CONFIG_DTPML_REPETITION_DISABLED;
 
     /* UWB Device Extended Mac address length */
     public static final int UWB_DEVICE_SHORT_MAC_ADDRESS_LEN = 2;

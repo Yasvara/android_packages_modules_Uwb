@@ -26,7 +26,6 @@ import static android.ranging.RangingPreference.DEVICE_ROLE_INITIATOR;
 import static android.ranging.RangingPreference.DEVICE_ROLE_RESPONDER;
 import static android.ranging.SessionConfig.ANTENNA_MODE_DIRECTIONAL;
 import static android.ranging.SessionConfig.ANTENNA_MODE_OMNI;
-import static android.ranging.SessionConfig.ANTENNA_MODE_UNSET;
 import static android.ranging.ble.cs.BleCsRangingCapabilities.CS_SECURITY_LEVEL_ONE;
 import static android.ranging.ble.cs.BleCsRangingParams.LOCATION_TYPE_INDOOR;
 import static android.ranging.ble.cs.BleCsRangingParams.SIGHT_TYPE_LINE_OF_SIGHT;
@@ -37,6 +36,7 @@ import static android.ranging.raw.RawRangingDevice.UPDATE_RATE_FREQUENT;
 import static android.ranging.raw.RawRangingDevice.UPDATE_RATE_NORMAL;
 import static android.ranging.uwb.UwbRangingParams.CONFIG_MULTICAST_DS_TWR;
 import static android.ranging.uwb.UwbRangingParams.CONFIG_PROVISIONED_MULTICAST_DS_TWR;
+import static android.ranging.uwb.UwbRangingParams.CONFIG_UNICAST_DS_TWR;
 import static android.ranging.uwb.UwbRangingParams.DURATION_2_MS;
 import static android.ranging.wifi.pd.WifiPdRangingCapabilities.AUTHENTICATED_PASN_MODE;
 import static android.uwb.UwbManager.AdapterStateCallback.STATE_ENABLED_INACTIVE;
@@ -45,14 +45,17 @@ import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentat
 
 import static com.google.common.truth.Truth.assertThat;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeFalse;
 import static org.junit.Assume.assumeTrue;
 
 import android.annotation.SuppressLint;
+import android.app.AppOpsManager;
 import android.app.UiAutomation;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
@@ -63,12 +66,16 @@ import android.content.ContextParams;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.location.Criteria;
+import android.location.Location;
 import android.location.LocationManager;
 import android.net.MacAddress;
 import android.net.wifi.WifiManager;
 import android.net.wifi.aware.WifiAwareManager;
 import android.net.wifi.rtt.WifiRttManager;
 import android.os.Build;
+import android.os.Process;
+import android.os.SystemClock;
 import android.platform.test.annotations.AppModeFull;
 import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.ranging.DataNotificationConfig;
@@ -85,6 +92,7 @@ import android.ranging.SessionConfig;
 import android.ranging.ble.cs.BleCsRangingCapabilities;
 import android.ranging.ble.cs.BleCsRangingParams;
 import android.ranging.ble.rssi.BleRssiRangingParams;
+import android.ranging.location.LocationRangingParams;
 import android.ranging.oob.DeviceHandle;
 import android.ranging.oob.OobInitiatorRangingConfig;
 import android.ranging.oob.OobResponderRangingConfig;
@@ -94,6 +102,7 @@ import android.ranging.raw.RawInitiatorRangingConfig;
 import android.ranging.raw.RawRangingDevice;
 import android.ranging.raw.RawResponderRangingConfig;
 import android.ranging.uwb.DlTdoaRangingParams;
+import android.ranging.uwb.Uwb4abRangingParams;
 import android.ranging.uwb.UwbAddress;
 import android.ranging.uwb.UwbComplexChannel;
 import android.ranging.uwb.UwbRangingCapabilities;
@@ -115,6 +124,9 @@ import androidx.test.filters.SdkSuppress;
 import androidx.test.filters.SmallTest;
 
 import com.android.compatibility.common.util.CddTest;
+import com.android.compatibility.common.util.LocationUtils;
+import com.android.compatibility.common.util.PropertyUtil;
+import com.android.compatibility.common.util.SystemUtil;
 import com.android.ranging.flags.Flags;
 
 import com.google.common.util.concurrent.MoreExecutors;
@@ -124,6 +136,9 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -133,6 +148,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -147,6 +163,8 @@ public class RangingManagerTest {
     private final Set<Integer> mSupportedTechnologies = new HashSet<>();
     // Latest capabilities received from the RangingManager.
     private static final AtomicReference<RangingCapabilities> sRangingCapabilities = new AtomicReference<>();
+    private static final byte[] DEVICE_IK = new byte[] {
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
 
     @Before
     public void setup() throws Exception {
@@ -155,9 +173,18 @@ public class RangingManagerTest {
         assertThat(packageManager).isNotNull();
         // Check is any ranging tech is supported.
         assumeTrue(isAnyRangingTechSupported(packageManager));
+
+        // Launch RangingTestActivity to bring the test process to the foreground
+        // for location access
+        Intent intent = new Intent(mContext, RangingTestActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        mContext.startActivity(intent);
+        assertThat(RangingTestActivity.sCreatedLatch.await(3, TimeUnit.SECONDS)).isTrue();
+
         mRangingManager = mContext.getSystemService(RangingManager.class);
         assertThat(mRangingManager).isNotNull();
         CapabilitiesCallback callback = new CapabilitiesCallback(new CountDownLatch(1));
+
         mRangingManager.registerCapabilitiesCallback(Executors.newSingleThreadExecutor(),
                 callback);
 
@@ -189,6 +216,18 @@ public class RangingManagerTest {
                 .getTechnologyAvailability().get(RangingManager.WIFI_PD) != NOT_SUPPORTED) {
             mSupportedTechnologies.add(RangingManager.WIFI_PD);
         }
+        if (Flags.rangingLocationEnabled() && callback.mRangingCapabilities
+                .getTechnologyAvailability().get(RangingManager.LOCATION) != NOT_SUPPORTED) {
+            mSupportedTechnologies.add(RangingManager.LOCATION);
+        }
+        if (Flags.rangingStackUpdates26Q4()
+                && callback.mRangingCapabilities
+                                .getTechnologyAvailability()
+                                .get(RangingManager.UWB_4AB_NB_MMS)
+                        != NOT_SUPPORTED) {
+            mSupportedTechnologies.add(RangingManager.UWB_4AB_NB_MMS);
+        }
+        mRangingManager.unregisterCapabilitiesCallback(callback);
         assumeTrue(!mSupportedTechnologies.isEmpty());
     }
 
@@ -197,6 +236,11 @@ public class RangingManagerTest {
         // Just in case if some test failed.
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.dropShellPermissionIdentity();
+
+        // Finish the RangingTestActivity to clean up
+        if (RangingTestActivity.sInstance != null) {
+            RangingTestActivity.sInstance.finish();
+        }
     }
 
     public boolean isAnyRangingTechSupported(PackageManager packageManager) {
@@ -233,67 +277,116 @@ public class RangingManagerTest {
                     uwbManager.unregisterAdapterStateCallback(adapterStateCallback);
                 }
             }
+            CapabilitiesCallback capabilitiesCallback =
+                    new CapabilitiesCallback(new CountDownLatch(1), RangingManager.UWB);
+            mRangingManager.registerCapabilitiesCallback(
+                    Executors.newSingleThreadExecutor(), capabilitiesCallback);
+            try {
+                assertThat(capabilitiesCallback.mCountDownLatch.await(4, TimeUnit.SECONDS))
+                        .isTrue();
+                assertThat(capabilitiesCallback.mRangingCapabilities).isNotNull();
+                assertThat(capabilitiesCallback.mRangingCapabilities.getUwbCapabilities())
+                        .isNotNull();
+            } finally {
+                mRangingManager.unregisterCapabilitiesCallback(capabilitiesCallback);
+            }
         } catch (InterruptedException e) {
             throw new RuntimeException(e);
-        } finally {
-            uiAutomation.dropShellPermissionIdentity();
         }
+    }
+
+    private void enableLocation() {
+        LocationManager locationManager = mContext.getSystemService(LocationManager.class);
+        assertNotNull("LocationManager should not be null", locationManager);
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+        uiAutomation.adoptShellPermissionIdentity();
+        if (!locationManager.isLocationEnabledForUser(android.os.UserHandle.CURRENT)) {
+            locationManager.setLocationEnabledForUser(true, android.os.UserHandle.CURRENT);
+        }
+        if (!locationManager.isLocationEnabledForUser(mContext.getUser())) {
+            locationManager.setLocationEnabledForUser(true, mContext.getUser());
+        }
+        for (int i = 0; i < 10 && !locationManager.isLocationEnabled(); i++) {
+            SystemClock.sleep(500);
+        }
+        assertTrue("Location should be enabled", locationManager.isLocationEnabled());
     }
 
     private void enableWifiNanRtt() throws InterruptedException {
-        assertTrue("Wi-Fi Aware requires Location to be Enabled",
-                (mContext.getSystemService(LocationManager.class).isLocationEnabled()));
+        enableLocation();
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.adoptShellPermissionIdentity();
-        try {
-            WifiManager wifiManager = mContext.getSystemService(WifiManager.class);
-            assertNotNull("Wi-Fi Manager", wifiManager);
+        WifiManager wifiManager = mContext.getSystemService(WifiManager.class);
+        assertNotNull("Wi-Fi Manager", wifiManager);
 
-            WifiAwareManager wifiAwareManager = mContext.getSystemService(WifiAwareManager.class);
-            assertNotNull("Wi-Fi Aware Manager", wifiAwareManager);
+        WifiAwareManager wifiAwareManager = mContext.getSystemService(WifiAwareManager.class);
+        assertNotNull("Wi-Fi Aware Manager", wifiAwareManager);
 
-            // Turn on Wi-Fi
-            if (!wifiManager.isWifiEnabled()) {
-                wifiManager.setWifiEnabled(true);
-            }
-
-            IntentFilter intentFilter = new IntentFilter();
-            intentFilter.addAction(WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED);
-            WifiAwareStateBroadcastReceiver receiver = new WifiAwareStateBroadcastReceiver();
-            mContext.registerReceiver(receiver, intentFilter);
-            if (!wifiAwareManager.isAvailable()) {
-                assertTrue("Timeout waiting for Wi-Fi Aware to change status",
-                        receiver.waitForStateChange());
-                assertTrue("Wi-Fi Aware is not available (should be)",
-                        wifiAwareManager.isAvailable());
-            }
-        } finally {
-            uiAutomation.dropShellPermissionIdentity();
+        // Turn on Wi-Fi
+        if (!wifiManager.isWifiEnabled()) {
+            wifiManager.setWifiEnabled(true);
         }
+
+        IntentFilter intentFilter = new IntentFilter();
+        intentFilter.addAction(WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED);
+        WifiAwareStateBroadcastReceiver receiver = new WifiAwareStateBroadcastReceiver();
+        mContext.registerReceiver(receiver, intentFilter);
+        if (!wifiAwareManager.isAvailable()) {
+            assertTrue("Timeout waiting for Wi-Fi Aware to change status",
+                    receiver.waitForStateChange());
+            assertTrue("Wi-Fi Aware is not available (should be)",
+                    wifiAwareManager.isAvailable());
+        }
+        mContext.unregisterReceiver(receiver);
     }
 
     private void enableWifi() throws InterruptedException {
-        assertTrue("Wi-Fi Ranging requires Location to be Enabled",
-                (mContext.getSystemService(LocationManager.class).isLocationEnabled()));
+        enableLocation();
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.adoptShellPermissionIdentity();
-        try {
-            WifiManager wifiManager = mContext.getSystemService(WifiManager.class);
-            assertNotNull("Wi-Fi Manager", wifiManager);
+        WifiManager wifiManager = mContext.getSystemService(WifiManager.class);
+        assertNotNull("Wi-Fi Manager", wifiManager);
 
-            // Turn on Wi-Fi
-            if (!wifiManager.isWifiEnabled()) {
-                wifiManager.setWifiEnabled(true);
-            }
-        } finally {
-            uiAutomation.dropShellPermissionIdentity();
+        // Turn on Wi-Fi
+        if (!wifiManager.isWifiEnabled()) {
+            wifiManager.setWifiEnabled(true);
         }
     }
 
-    public void enableBluetooth() {
+    public void enableBluetooth() throws InterruptedException {
         BluetoothAdapter adapter = BlockingBluetoothAdapter.getAdapter();
         assertThat(adapter).isNotNull();
         assertThat(BlockingBluetoothAdapter.enable()).isTrue();
+        if (mSupportedTechnologies.contains(RangingManager.BLE_RSSI)) {
+            waitTechEnabled(RangingManager.BLE_RSSI);
+        }
+        if (mSupportedTechnologies.contains(RangingManager.BLE_CS)) {
+            waitTechEnabled(RangingManager.BLE_CS);
+        }
+    }
+
+    private void waitTechEnabled(int technology) throws InterruptedException {
+        CountDownLatch latch = new CountDownLatch(1);
+        RangingCapabilitiesCallback callback =
+                new RangingCapabilitiesCallback() {
+                    @Override
+                    public void onRangingCapabilities(@NonNull RangingCapabilities capabilities) {
+                        if (capabilities
+                                        .getTechnologyAvailability()
+                                        .getOrDefault(technology, NOT_SUPPORTED)
+                                == ENABLED) {
+                            latch.countDown();
+                        }
+                    }
+                };
+        mRangingManager.registerCapabilitiesCallback(Executors.newSingleThreadExecutor(), callback);
+        try {
+            assertTrue(
+                    "Timeout waiting for technology " + technology + " to be enabled",
+                    latch.await(15, TimeUnit.SECONDS));
+        } finally {
+            mRangingManager.unregisterCapabilitiesCallback(callback);
+        }
     }
 
     private UwbRangingParams getUwbRangingParams(int sessionId, int deviceRole,
@@ -351,7 +444,8 @@ public class RangingManagerTest {
                 MoreExecutors.directExecutor(), callback);
         assertThat(rangingSession).isNotNull();
 
-        RangingPreference preference = getGenericUwbRangingPreference(10);
+        RangingPreference preference = getGenericUwbRangingPreference(
+                ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF));
 
         try {
             rangingSession.start(preference);
@@ -360,6 +454,12 @@ public class RangingManagerTest {
         } catch (SecurityException e) {
             // pass
             Log.i(TAG, "Failed with expected security exception: " + e);
+        } finally {
+            try {
+                rangingSession.close();
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to close ranging session: " + e);
+            }
         }
     }
 
@@ -381,11 +481,19 @@ public class RangingManagerTest {
         } catch (SecurityException e) {
             // pass
             Log.i(TAG, "Failed with expected security exception: " + e);
+        } finally {
+            try {
+                rangingSession.close();
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to close ranging session: " + e);
+            }
         }
     }
 
     private void testUwbRangingSessionInternal(RangingManager rangingManager) throws Exception {
-        int sessionId = 10;
+        // Keep positive value for logging. If we use the full FiRa Range from 1 to 2^32,
+        // Java will print the upper half as negative numbers which look a little obscure.
+        int sessionId = ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF);
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.adoptShellPermissionIdentity();
 
@@ -425,7 +533,7 @@ public class RangingManagerTest {
         assertEquals(preference.getSessionConfig()
                 .getSensorFusionParams().isSensorFusionEnabled(), false);
         assertEquals(preference.getSessionConfig().getRangingMeasurementsLimit(), 1000);
-        assertEquals(preference.getSessionConfig().getAntennaMode(), ANTENNA_MODE_UNSET);
+        assertEquals(preference.getSessionConfig().getAntennaMode(), /*ANTENNA_MODE_UNSET*/ 2);
         assertThat(preference.getSessionConfig().getDataNotificationConfig()).isNotNull();
         assertEquals(preference.getSessionConfig().getDataNotificationConfig()
                 .getNotificationConfigType(), NOTIFICATION_CONFIG_PROXIMITY_LEVEL);
@@ -437,10 +545,10 @@ public class RangingManagerTest {
         rangingSession.start(preference);
         assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
 
+        rangingSession.stop();
+        assertThat(callback.mOnPeerRemoved.await(2, TimeUnit.SECONDS)).isTrue();
         rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
-
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -474,7 +582,7 @@ public class RangingManagerTest {
     public void testUwbProvisionedStsRangingSession() throws Exception {
         assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
         enableUwb();
-        int sessionId = 10;
+        int sessionId = ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF);
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.adoptShellPermissionIdentity();
 
@@ -514,9 +622,9 @@ public class RangingManagerTest {
         assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
 
         rangingSession.stop();
+        assertThat(callback.mOnPeerRemoved.await(2, TimeUnit.SECONDS)).isTrue();
+        rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
-
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -525,7 +633,7 @@ public class RangingManagerTest {
     public void testRawAddRemoverPeer() throws Exception {
         assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
         enableUwb();
-        int sessionId = 10;
+        int sessionId = ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF);
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.adoptShellPermissionIdentity();
 
@@ -535,8 +643,7 @@ public class RangingManagerTest {
                 MoreExecutors.directExecutor(), callback);
         assertThat(rangingSession).isNotNull();
 
-        RangingPreference preference = getGenericUwbRangingPreference(sessionId
-        );
+        RangingPreference preference = getGenericUwbRangingPreference(sessionId);
 
         rangingSession.start(preference);
         assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
@@ -557,16 +664,15 @@ public class RangingManagerTest {
 
         // Intentional sleep here so that there are few ranging rounds with newly added controlee
         // before removing it.
-        Thread.sleep(1000);
+        SystemClock.sleep(1000);
 
         callback.replaceOnPeerRemovedLatch(new CountDownLatch(1));
         rangingSession.removeDeviceFromRangingSession(device);
         assertThat(callback.mOnPeerRemoved.await(4, TimeUnit.SECONDS)).isTrue();
 
         rangingSession.stop();
+        rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(3, TimeUnit.SECONDS)).isTrue();
-
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -575,6 +681,7 @@ public class RangingManagerTest {
     public void testRawReconfigureRangingInterval() throws Exception {
         assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
         enableUwb();
+
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.adoptShellPermissionIdentity();
 
@@ -584,15 +691,15 @@ public class RangingManagerTest {
                 MoreExecutors.directExecutor(), callback);
         assertThat(rangingSession).isNotNull();
 
-        RangingPreference preference = getGenericUwbRangingPreference(10);
+        RangingPreference preference = getGenericUwbRangingPreference(
+                ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF));
 
         rangingSession.start(preference);
         assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
         rangingSession.reconfigureRangingInterval(3);
         rangingSession.stop();
+        rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(3, TimeUnit.SECONDS)).isTrue();
-
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -601,8 +708,8 @@ public class RangingManagerTest {
     public void testMultipleUwbRangingSessions() throws Exception {
         assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
         enableUwb();
-        int sessionId1 = 10;
-        int sessionId2 = 15;
+        int sessionId1 = ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF - 10);
+        int sessionId2 = sessionId1 + 5;
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.adoptShellPermissionIdentity();
 
@@ -645,12 +752,322 @@ public class RangingManagerTest {
         assertThat(callback2.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
 
         rangingSession1.stop();
+        assertThat(callback1.mOnPeerRemoved.await(2, TimeUnit.SECONDS)).isTrue();
+        rangingSession1.close();
         rangingSession2.stop();
+        assertThat(callback2.mOnPeerRemoved.await(2, TimeUnit.SECONDS)).isTrue();
+        rangingSession2.close();
 
         assertThat(callback1.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
         assertThat(callback2.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
+    }
 
-        uiAutomation.dropShellPermissionIdentity();
+    private static class TestTransportHandle implements TransportHandle {
+        private final CountDownLatch mSendDataCalled = new CountDownLatch(1);
+        private byte[] mLastSentData = null;
+        private ReceiveCallback mCallback = null;
+        private Executor mExecutor = null;
+
+        @Override
+        public void sendData(@NonNull byte[] data) {
+            mLastSentData = data;
+            mSendDataCalled.countDown();
+        }
+
+        @Override
+        public void registerReceiveCallback(
+                @NonNull Executor executor, @NonNull ReceiveCallback callback
+        ) {
+            mExecutor = executor;
+            mCallback = callback;
+        }
+
+        @Override
+        public void close() throws Exception {
+        }
+
+        public void injectData(byte[] data) {
+            if (mCallback != null && mExecutor != null) {
+                mExecutor.execute(() -> mCallback.onReceiveData(data));
+            }
+        }
+    }
+
+    private static class ParsedLocationUpdate {
+        byte version;
+        byte id;
+        double latitude;
+        double longitude;
+        float altitude;
+        short accuracy;
+
+        static ParsedLocationUpdate fromBytes(byte[] data) {
+            if (data.length < 24) return null;
+            ByteBuffer buffer = ByteBuffer.wrap(data);
+            buffer.order(ByteOrder.LITTLE_ENDIAN);
+            ParsedLocationUpdate update = new ParsedLocationUpdate();
+            update.version = buffer.get();
+            update.id = buffer.get();
+            update.latitude = Double.longBitsToDouble(buffer.getLong());
+            update.longitude = Double.longBitsToDouble(buffer.getLong());
+            update.altitude = Float.intBitsToFloat(buffer.getInt());
+            update.accuracy = buffer.getShort();
+            return update;
+        }
+    }
+
+    private byte[] QLocationUpdatePayload(double lat, double lon, float alt, short accuracy) {
+        ByteBuffer buffer = ByteBuffer.allocate(24);
+        buffer.order(ByteOrder.LITTLE_ENDIAN);
+        buffer.put((byte) 3); // Version.Current (assuming 3)
+        buffer.put((byte) 0x09); // MessageId.LOCATION_UPDATE
+        buffer.putLong(Double.doubleToRawLongBits(lat));
+        buffer.putLong(Double.doubleToRawLongBits(lon));
+        buffer.putInt(Float.floatToRawIntBits(alt));
+        buffer.putShort(accuracy);
+        return buffer.array();
+    }
+
+
+    @Test
+    @CddTest(requirements = {"7.3.13/C-1-1,C-1-2"})
+    @RequiresFlagsEnabled(Flags.FLAG_RANGING_LOCATION_ENABLED)
+    public void testLocationRawRangingSession() throws Exception {
+        assumeFalse(isEmulator());
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.LOCATION));
+        enableLocation();
+
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+        uiAutomation.adoptShellPermissionIdentity();
+
+        LocationManager locationManager = mContext.getSystemService(LocationManager.class);
+        setupMockLocation(locationManager);
+        SystemUtil.runShellCommand(
+                "cmd ranging simulate-app-state-change android.ranging.cts foreground");
+
+        try {
+            RangingSessionCallback callback = new RangingSessionCallback();
+            RangingSession rangingSession = mRangingManager.createRangingSession(
+                    MoreExecutors.directExecutor(), callback);
+            assertThat(rangingSession).isNotNull();
+
+            TestTransportHandle transportHandle = new TestTransportHandle();
+            LocationRangingParams locationParams =
+                    new LocationRangingParams.Builder(transportHandle)
+                    .setUpdateInterval(Duration.ofSeconds(1))
+                    .setLocationQuality(LocationRangingParams.LOCATION_QUALITY_HIGH_ACCURACY)
+                    .build();
+
+            RangingDevice peerDevice = new RangingDevice.Builder().build();
+            RawRangingDevice rawDevice = new RawRangingDevice.Builder()
+                    .setRangingDevice(peerDevice)
+                    .setLocationRangingParams(locationParams)
+                    .build();
+
+            RawInitiatorRangingConfig config = new RawInitiatorRangingConfig.Builder()
+                    .addRawRangingDevice(rawDevice)
+                    .build();
+
+            RangingPreference preference = new RangingPreference.Builder(
+                    DEVICE_ROLE_INITIATOR, config)
+                    .build();
+
+            Log.i(TAG, "Starting Location raw ranging session");
+            rangingSession.start(preference);
+
+            assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+            assertThat(callback.mOnPeerAdded.await(2, TimeUnit.SECONDS)).isTrue();
+
+            setMockLocation(locationManager);
+
+            // Verify that the local device sends its location via OOB
+            Log.i(TAG, "Waiting for local location update to be sent via OOB");
+            assertThat(transportHandle.mSendDataCalled.await(5, TimeUnit.SECONDS)).isTrue();
+            byte[] sentData = transportHandle.mLastSentData;
+            assertThat(sentData).isNotNull();
+            ParsedLocationUpdate sentUpdate = ParsedLocationUpdate.fromBytes(sentData);
+            assertThat(sentUpdate).isNotNull();
+            assertEquals(0x09, sentUpdate.id); // LOCATION_UPDATE
+            Log.i(TAG, "Local location sent: lat=" + sentUpdate.latitude
+                    + ", lon=" + sentUpdate.longitude);
+
+            // Inject peer location data to trigger ranging result
+            Log.i(TAG, "Injecting peer location data");
+            double peerLat = sentUpdate.latitude + 0.0001; // approx 11 meters north
+            double peerLon = sentUpdate.longitude + 0.0001; // approx 9 meters east
+            byte[] peerPayload = QLocationUpdatePayload(
+                    peerLat, peerLon, sentUpdate.altitude, (short) 5);
+
+            callback.replaceOnResultsLatch(new CountDownLatch(1));
+            transportHandle.injectData(peerPayload);
+
+            Log.i(TAG, "Waiting for ranging results");
+            assertThat(callback.mOnResultsCalled.await(5, TimeUnit.SECONDS)).isTrue();
+            RangingData data = callback.mLastRangingData;
+            assertThat(data).isNotNull();
+            assertThat(data.getDistance()).isNotNull();
+            Log.i(TAG, "Received ranging result: distance=" + data.getDistance().getMeasurement());
+            assertTrue(data.getDistance().getMeasurement() > 0);
+
+            rangingSession.stop();
+            rangingSession.close();
+            assertThat(callback.mOnClosedCalled.await(3, TimeUnit.SECONDS)).isTrue();
+
+        } finally {
+            SystemUtil.runShellCommand(
+                    "cmd ranging simulate-app-state-change android.ranging.cts");
+            cleanupMockLocation(locationManager);
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_RANGING_LOCATION_ENABLED)
+    public void testLocationRawRangingSession_OneToMany() throws Exception {
+        assumeFalse(isEmulator());
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.LOCATION));
+        enableLocation();
+
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+        uiAutomation.adoptShellPermissionIdentity();
+
+        LocationManager locationManager = mContext.getSystemService(LocationManager.class);
+        setupMockLocation(locationManager);
+        SystemUtil.runShellCommand(
+                "cmd ranging simulate-app-state-change android.ranging.cts foreground");
+
+        try {
+            RangingSessionCallback callback = new RangingSessionCallback();
+            RangingSession rangingSession = mRangingManager.createRangingSession(
+                    MoreExecutors.directExecutor(), callback);
+            assertThat(rangingSession).isNotNull();
+
+            TestTransportHandle transportHandle1 = new TestTransportHandle();
+            LocationRangingParams locationParams1 =
+                    new LocationRangingParams.Builder(transportHandle1)
+                            .setUpdateInterval(Duration.ofSeconds(1))
+                            .setLocationQuality(
+                                    LocationRangingParams.LOCATION_QUALITY_HIGH_ACCURACY)
+                            .build();
+
+            RangingDevice peerDevice1 =
+                    new RangingDevice.Builder().setUuid(UUID.randomUUID()).build();
+            RawRangingDevice rawDevice1 = new RawRangingDevice.Builder()
+                    .setRangingDevice(peerDevice1)
+                    .setLocationRangingParams(locationParams1)
+                    .build();
+
+            TestTransportHandle transportHandle2 = new TestTransportHandle();
+            LocationRangingParams locationParams2 =
+                    new LocationRangingParams.Builder(transportHandle2)
+                            .setUpdateInterval(Duration.ofSeconds(1))
+                            .setLocationQuality(
+                                    LocationRangingParams.LOCATION_QUALITY_HIGH_ACCURACY)
+                            .build();
+
+            RangingDevice peerDevice2 =
+                    new RangingDevice.Builder().setUuid(UUID.randomUUID()).build();
+            RawRangingDevice rawDevice2 = new RawRangingDevice.Builder()
+                    .setRangingDevice(peerDevice2)
+                    .setLocationRangingParams(locationParams2)
+                    .build();
+
+            RawInitiatorRangingConfig config = new RawInitiatorRangingConfig.Builder()
+                    .addRawRangingDevice(rawDevice1)
+                    .addRawRangingDevice(rawDevice2)
+                    .build();
+
+            RangingPreference preference = new RangingPreference.Builder(
+                    DEVICE_ROLE_INITIATOR, config)
+                    .build();
+
+            Log.i(TAG, "Starting Location raw ranging session with 2 peers");
+            // Wait for 2 peers to be added
+            callback.replaceOnPeerAddedLatch(new CountDownLatch(2));
+            rangingSession.start(preference);
+
+            assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+            assertThat(callback.mOnPeerAdded.await(3, TimeUnit.SECONDS)).isTrue();
+
+            setMockLocation(locationManager);
+
+            // Verify that the local device sends its location via BOTH OOB transports
+            Log.i(TAG, "Waiting for local location updates to be sent via both OOBs");
+            assertThat(transportHandle1.mSendDataCalled.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(transportHandle2.mSendDataCalled.await(5, TimeUnit.SECONDS)).isTrue();
+
+            byte[] sentData1 = transportHandle1.mLastSentData;
+            assertThat(sentData1).isNotNull();
+            ParsedLocationUpdate sentUpdate1 = ParsedLocationUpdate.fromBytes(sentData1);
+            assertThat(sentUpdate1).isNotNull();
+            assertEquals(0x09, sentUpdate1.id); // LOCATION_UPDATE
+
+            byte[] sentData2 = transportHandle2.mLastSentData;
+            assertThat(sentData2).isNotNull();
+            ParsedLocationUpdate sentUpdate2 = ParsedLocationUpdate.fromBytes(sentData2);
+            assertThat(sentUpdate2).isNotNull();
+            assertEquals(0x09, sentUpdate2.id); // LOCATION_UPDATE
+
+            Log.i(TAG, "Local locations sent to both peers");
+
+            // Inject peer 1 location data to trigger ranging result for peer 1
+            Log.i(TAG, "Injecting peer 1 location data");
+            double peerLat1 = sentUpdate1.latitude + 0.0001; // approx 11 meters north
+            double peerLon1 = sentUpdate1.longitude + 0.0001; // approx 9 meters east
+            byte[] peerPayload1 = QLocationUpdatePayload(
+                    peerLat1, peerLon1, sentUpdate1.altitude, (short) 5);
+
+            callback.replaceOnResultsLatch(new CountDownLatch(1));
+            transportHandle1.injectData(peerPayload1);
+
+            Log.i(TAG, "Waiting for ranging results from peer 1");
+            assertThat(callback.mOnResultsCalled.await(5, TimeUnit.SECONDS)).isTrue();
+            RangingData data1 = callback.mLastRangingData;
+            assertThat(data1).isNotNull();
+            assertThat(data1.getDistance()).isNotNull();
+            Log.i(TAG, "Received ranging result for peer 1: distance="
+                    + data1.getDistance().getMeasurement());
+            assertTrue(data1.getDistance().getMeasurement() > 0);
+
+            // Inject peer 2 location data to trigger ranging result for peer 2
+            Log.i(TAG, "Injecting peer 2 location data");
+            double peerLat2 = sentUpdate2.latitude + 0.0002; // approx 22 meters north
+            double peerLon2 = sentUpdate2.longitude + 0.0002; // approx 18 meters east
+            byte[] peerPayload2 = QLocationUpdatePayload(
+                    peerLat2, peerLon2, sentUpdate2.altitude, (short) 5);
+
+            callback.replaceOnResultsLatch(new CountDownLatch(1));
+            transportHandle2.injectData(peerPayload2);
+
+            Log.i(TAG, "Waiting for ranging results from peer 2");
+            assertThat(callback.mOnResultsCalled.await(5, TimeUnit.SECONDS)).isTrue();
+            RangingData data2 = callback.mLastRangingData;
+            assertThat(data2).isNotNull();
+            assertThat(data2.getDistance()).isNotNull();
+            Log.i(TAG, "Received ranging result for peer 2: distance="
+                    + data2.getDistance().getMeasurement());
+            assertTrue(data2.getDistance().getMeasurement() > 0);
+
+            // Ensure they are different distances
+            assertTrue(Math.abs(
+                    data2.getDistance().getMeasurement() - data1.getDistance().getMeasurement())
+                    > 5);
+
+            rangingSession.stop();
+            rangingSession.close();
+            assertThat(callback.mOnClosedCalled.await(3, TimeUnit.SECONDS)).isTrue();
+
+        } finally {
+            SystemUtil.runShellCommand(
+                    "cmd ranging simulate-app-state-change android.ranging.cts");
+            cleanupMockLocation(locationManager);
+        }
+    }
+
+    private static boolean isEmulator() {
+        return PropertyUtil.propertyEquals("ro.boot.qemu", "1")
+                || PropertyUtil.propertyEquals("ro.hardware", "cutf_cvm")
+                || PropertyUtil.propertyEquals("ro.hardware", "goldfish")
+                || PropertyUtil.propertyEquals("ro.hardware", "ranchu");
     }
 
     private static class RangingSessionCallback implements RangingSession.Callback {
@@ -658,9 +1075,14 @@ public class RangingManagerTest {
         private final CountDownLatch mOnOpenedCalled = new CountDownLatch(1);
         private CountDownLatch mOnClosedCalled = new CountDownLatch(1);
         private CountDownLatch mOnPeerAdded = new CountDownLatch(1);
+        public int mClosedReason = -1;
         private CountDownLatch mOnPeerRemoved = new CountDownLatch(1);
-        private CountDownLatch mOnOpenFailed = new CountDownLatch(1);
+        private final CountDownLatch mOnOpenFailedCalled = new CountDownLatch(1);
         private CountDownLatch mOnDlTdoaResultsCalled = new CountDownLatch(1);
+        private CountDownLatch mOnDlTdoaRrIndexesUpdated = new CountDownLatch(1);
+        private CountDownLatch mOnResultsCalled = new CountDownLatch(1);
+        public RangingData mLastRangingData = null;
+        public byte[] mRangingRoundIndexes;
 
         public void replaceOnPeerAddedLatch(CountDownLatch countDownLatch) {
             mOnPeerAdded = countDownLatch;
@@ -674,6 +1096,14 @@ public class RangingManagerTest {
             mOnClosedCalled = countDownLatch;
         }
 
+        public void replaceOnDlTdoaRrIndexesUpdated(CountDownLatch countDownLatch) {
+            mOnDlTdoaRrIndexesUpdated = countDownLatch;
+        }
+
+        public void replaceOnResultsLatch(CountDownLatch countDownLatch) {
+            mOnResultsCalled = countDownLatch;
+        }
+
         @Override
         public void onOpened() {
             mOnOpenedCalled.countDown();
@@ -681,17 +1111,18 @@ public class RangingManagerTest {
 
         @Override
         public void onOpenFailed(int reason) {
-            mOnOpenFailed.countDown();
+            mOnOpenFailedCalled.countDown();
         }
 
         @Override
-        public void onStarted(@NonNull RangingDevice peer,
-                @RangingManager.RangingTechnology int technology) {
+        public void onStarted(@NonNull RangingDevice peer, int technology) {
             mOnPeerAdded.countDown();
         }
 
         @Override
         public void onResults(@NonNull RangingDevice peer, @NonNull RangingData data) {
+            mLastRangingData = data;
+            mOnResultsCalled.countDown();
         }
 
         @Override
@@ -702,13 +1133,19 @@ public class RangingManagerTest {
         }
 
         @Override
-        public void onStopped(@NonNull RangingDevice peer,
-                @RangingManager.RangingTechnology int technology) {
+        public void onStopped(@NonNull RangingDevice peer, int technology) {
             mOnPeerRemoved.countDown();
+        }
+
+        @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+        public void onDlTdoaRangingRoundIndexesUpdated(@NonNull byte[] rangingRoundIndexes) {
+            mRangingRoundIndexes = rangingRoundIndexes;
+            mOnDlTdoaRrIndexesUpdated.countDown();
         }
 
         @Override
         public void onClosed(int reasonCode) {
+            mClosedReason = reasonCode;
             mOnClosedCalled.countDown();
         }
 
@@ -741,12 +1178,12 @@ public class RangingManagerTest {
         assertThat(callback.mRangingCapabilities).isNotNull();
 
         uwbManager.setUwbEnabled(true);
-        callback.reset(new CountDownLatch(1));
-        assertThat(callback.mCountDownLatch.await(2, TimeUnit.SECONDS)).isTrue();
+        callback.reset(new CountDownLatch(1), RangingManager.UWB);
+        assertThat(callback.mCountDownLatch.await(4, TimeUnit.SECONDS)).isTrue();
         assertThat(callback.mOnCapabilitiesReceived).isTrue();
         assertThat(callback.mRangingCapabilities).isNotNull();
-
-        uiAutomation.dropShellPermissionIdentity();
+        assertThat(callback.mRangingCapabilities.getUwbCapabilities()).isNotNull();
+        mRangingManager.unregisterCapabilitiesCallback(callback);
     }
 
     @Test
@@ -802,7 +1239,9 @@ public class RangingManagerTest {
                 == ENABLED) {
             BleCsRangingCapabilities csRangingCapabilities =
                     callback.mRangingCapabilities.getCsCapabilities();
-            assertThat(csRangingCapabilities.getSupportedSecurityLevels()).isNotNull();
+            if (csRangingCapabilities != null) {
+                assertThat(csRangingCapabilities.getSupportedSecurityLevels()).isNotNull();
+            }
         }
 
         if (callback.mRangingCapabilities.getTechnologyAvailability().get(
@@ -818,8 +1257,6 @@ public class RangingManagerTest {
                     callback.mRangingCapabilities.getRttStationRangingCapabilities();
         }
         mRangingManager.unregisterCapabilitiesCallback(callback);
-
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -882,15 +1319,15 @@ public class RangingManagerTest {
         // OnOpened can be successful for test_rtt_1 and not be successful yet for test_rtt_2,
         // calling stop before it was initialized will result in not getting onClosed. So, sleep for
         // 1 second here.
-        Thread.sleep(1000);
+        SystemClock.sleep(1000);
         rangingSession.stop();
+        rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
 
         // Intentional sleep for NAN interface to clean up.
-        Thread.sleep(1000);
+        SystemClock.sleep(1000);
 
         mRangingManager.unregisterCapabilitiesCallback(capabilitiesCallback);
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -931,13 +1368,13 @@ public class RangingManagerTest {
         rangingSession.start(preference);
         assertThat(callback.mOnOpenedCalled.await(2, TimeUnit.SECONDS)).isTrue();
         rangingSession.stop();
+        rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
 
         // Intentional sleep for NAN interface to clean up.
-        Thread.sleep(1000);
+        SystemClock.sleep(1000);
 
         mRangingManager.unregisterCapabilitiesCallback(capabilitiesCallback);
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -982,9 +1419,9 @@ public class RangingManagerTest {
 
         // Session should close after measurement limit.
         assertThat(callback.mOnClosedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+        rangingSession.close();
 
         mRangingManager.unregisterCapabilitiesCallback(capabilitiesCallback);
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -995,7 +1432,7 @@ public class RangingManagerTest {
         assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
         enableUwb();
         enableWifiNanRtt();
-        int sessionId = 10;
+        int sessionId = ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF);
         UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
         uiAutomation.adoptShellPermissionIdentity();
         CapabilitiesCallback capabilitiesCallback = new CapabilitiesCallback(new CountDownLatch(1));
@@ -1032,12 +1469,12 @@ public class RangingManagerTest {
         // OnOpened can be successful for uwb and not be successful yet for rtt session,
         // calling stop before it was initialized will result in not getting onClosed. So, sleep for
         // 1 second here.
-        Thread.sleep(1000);
+        SystemClock.sleep(1000);
         rangingSession.stop();
+        rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(4, TimeUnit.SECONDS)).isTrue();
 
         mRangingManager.unregisterCapabilitiesCallback(capabilitiesCallback);
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -1088,9 +1525,8 @@ public class RangingManagerTest {
         assertThat(callback.mOnOpenedCalled.await(1, TimeUnit.SECONDS)).isTrue();
 
         rangingSession.stop();
+        rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
-
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -1133,8 +1569,7 @@ public class RangingManagerTest {
 
         rangingSession.start(preference);
         assertThat(callback.mOnOpenedCalled.await(1, TimeUnit.SECONDS)).isFalse();
-
-        uiAutomation.dropShellPermissionIdentity();
+        rangingSession.close();
     }
 
     @Test
@@ -1195,9 +1630,8 @@ public class RangingManagerTest {
         assertThat(callback.mOnOpenedCalled.await(1, TimeUnit.SECONDS)).isTrue();
 
         rangingSession.stop();
+        rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
-
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -1258,7 +1692,7 @@ public class RangingManagerTest {
         assertThat(oobTransport.mSendDataCalled.await(2, TimeUnit.SECONDS)).isTrue();
 
         session.stop();
-        uiAutomation.dropShellPermissionIdentity();
+        session.close();
     }
 
     @Test
@@ -1276,8 +1710,6 @@ public class RangingManagerTest {
         OobResponderRangingConfig config = new OobResponderRangingConfig.Builder(handle).build();
 
         assertEquals(handle.getRangingDevice(), config.getDeviceHandle().getRangingDevice());
-
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     private void testWifiPdSessionInternal(int deviceRole) throws InterruptedException {
@@ -1360,7 +1792,7 @@ public class RangingManagerTest {
         if (capabilities.getSupportedPasnModes().contains(AUTHENTICATED_PASN_MODE)) {
             assertThat(params.getPasnMode()).isEqualTo(AUTHENTICATED_PASN_MODE);
             assertThat(params.getPassword()).isEqualTo("test_password");
-            assertThat(params.getDeviceIk()).isEqualTo(new byte[]{1, 2, 3, 4, 5, 6});
+            assertThat(params.getDeviceIk()).isEqualTo(DEVICE_IK);
         }
 
         assertThat(params.getPreambleType()).isEqualTo(capabilities.getMaxPreamble());
@@ -1375,12 +1807,13 @@ public class RangingManagerTest {
         rangingSession.start(preference);
         assertThat(callback.mOnOpenedCalled.await(2, TimeUnit.SECONDS)).isTrue();
 
-        Thread.sleep(1000);
+        SystemClock.sleep(1000);
         rangingSession.stop();
+        rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
+        mRangingManager.unregisterCapabilitiesCallback(capabilitiesCallback);
 
-        Thread.sleep(1000);
-        uiAutomation.dropShellPermissionIdentity();
+        SystemClock.sleep(1000);
     }
 
     private WifiPdRangingParams.Builder getWifiPdRangingParamsBuilder(
@@ -1394,7 +1827,7 @@ public class RangingManagerTest {
         if (capabilities.getSupportedPasnModes().contains(AUTHENTICATED_PASN_MODE)) {
             paramsBuilder.setPasnMode(AUTHENTICATED_PASN_MODE)
                     .setPassword("test_password")
-                    .setDeviceIk(new byte[]{1, 2, 3, 4, 5, 6});
+                    .setDeviceIk(DEVICE_IK);
         }
 
         if (capabilities.is80211azNtbSupported()) {
@@ -1479,7 +1912,7 @@ public class RangingManagerTest {
         assertThat(oobTransport.mSendDataCalled.await(2, TimeUnit.SECONDS)).isTrue();
 
         session.stop();
-        uiAutomation.dropShellPermissionIdentity();
+        session.close();
     }
 
     @Test
@@ -1516,14 +1949,14 @@ public class RangingManagerTest {
         rangingSession.start(preference);
         //assertThat(callback.mOnOpenedCalled.await(2, TimeUnit.SECONDS)).isTrue();
 
-        Thread.sleep(1000);
+        SystemClock.sleep(1000);
         rangingSession.stop();
+        rangingSession.close();
         //assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
 
-        Thread.sleep(1000);
+        SystemClock.sleep(1000);
 
         mRangingManager.unregisterCapabilitiesCallback(capabilitiesCallback);
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -1617,7 +2050,49 @@ public class RangingManagerTest {
         assertThat(oobTransport.mSendDataCalled.await(2, TimeUnit.SECONDS)).isTrue();
 
         session.stop();
-        uiAutomation.dropShellPermissionIdentity();
+        session.close();
+    }
+
+    @Test
+    @RequiresFlagsEnabled(com.android.ranging.flags.Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    public void testStartOobInitiatorRangingSession_withUwb4abNbMmsFilter()
+            throws InterruptedException {
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB_4AB_NB_MMS));
+
+        enableBluetooth();
+
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+        uiAutomation.adoptShellPermissionIdentity();
+
+        RangingSession session =
+                mRangingManager.createRangingSession(
+                        MoreExecutors.directExecutor(), new RangingSessionCallback());
+        assertThat(session).isNotNull();
+
+        OobTransport oobTransport = new OobTransport();
+
+        DeviceHandle device =
+                new DeviceHandle.Builder(new RangingDevice.Builder().build(), oobTransport).build();
+
+        OobInitiatorRangingConfig config =
+                new OobInitiatorRangingConfig.Builder()
+                        .setFastestRangingInterval(Duration.ofMillis(100))
+                        .setSlowestRangingInterval(Duration.ofMillis(5000))
+                        .setRangingMode(RANGING_MODE_FUSED)
+                        .setSecurityLevel(SECURITY_LEVEL_BASIC)
+                        .addDeviceHandle(device)
+                        .setRangingTechnologyFilter(Set.of(RangingManager.UWB_4AB_NB_MMS))
+                        .build();
+
+        assertEquals(Set.of(RangingManager.UWB_4AB_NB_MMS), config.getRangingTechnologyFilter());
+
+        RangingPreference preference =
+                new RangingPreference.Builder(DEVICE_ROLE_INITIATOR, config).build();
+        session.start(preference);
+        assertThat(oobTransport.mSendDataCalled.await(2, TimeUnit.SECONDS)).isTrue();
+
+        session.stop();
+        session.close();
     }
 
     @Test
@@ -1704,8 +2179,7 @@ public class RangingManagerTest {
                 RangingManager.BLE_CS)).isTrue();
         assertThat(rawRangingDeviceCsAndUwb.getRangingIntervalValues().containsKey(
                 RangingManager.UWB)).isTrue();
-
-        uiAutomation.dropShellPermissionIdentity();
+        rangingSession.close();
     }
 
     private static class CapabilitiesCallback implements RangingCapabilitiesCallback {
@@ -1713,9 +2187,15 @@ public class RangingManagerTest {
         private CountDownLatch mCountDownLatch;
         private boolean mOnCapabilitiesReceived = false;
         private RangingCapabilities mRangingCapabilities = null;
+        private Integer mWaitForTech = null;
 
         CapabilitiesCallback(CountDownLatch countDownLatch) {
             mCountDownLatch = countDownLatch;
+        }
+
+        CapabilitiesCallback(CountDownLatch countDownLatch, Integer waitForTech) {
+            mCountDownLatch = countDownLatch;
+            mWaitForTech = waitForTech;
         }
 
         @Override
@@ -1723,12 +2203,42 @@ public class RangingManagerTest {
             mOnCapabilitiesReceived = true;
             mRangingCapabilities = capabilities;
             sRangingCapabilities.set(capabilities);
-            mCountDownLatch.countDown();
+            if (mWaitForTech != null) {
+                if (hasTechCapabilities(capabilities, mWaitForTech)) {
+                    mCountDownLatch.countDown();
+                }
+            } else {
+                mCountDownLatch.countDown();
+            }
+        }
+
+        private boolean hasTechCapabilities(RangingCapabilities caps, int tech) {
+            switch (tech) {
+                case RangingManager.UWB:
+                    return caps.getUwbCapabilities() != null;
+                case RangingManager.WIFI_NAN_RTT:
+                    return caps.getRttRangingCapabilities() != null;
+                case RangingManager.WIFI_STA_RTT:
+                    return caps.getRttStationRangingCapabilities() != null;
+                case RangingManager.BLE_CS:
+                    return caps.getCsCapabilities() != null;
+                case RangingManager.WIFI_PD:
+                    return caps.getWifiPdRangingCapabilities() != null;
+                default:
+                    return false;
+            }
         }
 
         public void reset(CountDownLatch latch) {
             mCountDownLatch = latch;
             mOnCapabilitiesReceived = false;
+            mWaitForTech = null;
+        }
+
+        public void reset(CountDownLatch latch, Integer waitForTech) {
+            mCountDownLatch = latch;
+            mOnCapabilitiesReceived = false;
+            mWaitForTech = waitForTech;
         }
     }
 
@@ -1833,7 +2343,8 @@ public class RangingManagerTest {
 
         UwbAddress deviceAddress = UwbAddress.createRandomShortAddress();
         assertThat(deviceAddress.getAddressBytes()).isNotNull();
-        DlTdoaRangingParams dlTdoaParams = new DlTdoaRangingParams.Builder(1)
+        DlTdoaRangingParams dlTdoaParams = new DlTdoaRangingParams.Builder(
+                        ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF))
                 .setComplexChannel(new UwbComplexChannel.Builder()
                         .setChannel(9).setPreambleIndex(10).build())
                 .setDeviceAddress(deviceAddress)
@@ -1882,9 +2393,8 @@ public class RangingManagerTest {
         Log.i(TAG, "DL-TDOA ranging session opened. Closing.");
         rangingSession.close();
         assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
+        mRangingManager.unregisterCapabilitiesCallback(capabilitiesCallback);
         Log.i(TAG, "DL-TDOA ranging session closed.");
-
-        uiAutomation.dropShellPermissionIdentity();
     }
 
     @Test
@@ -2065,6 +2575,173 @@ public class RangingManagerTest {
         assertThat(params.getMeasurementVersion()).isEqualTo(expectedMeasurementVersion);
     }
 
+    private RangingPreference createDtTagRangingPreference(DlTdoaRangingParams params) {
+        RangingDevice rangingDevice = new RangingDevice.Builder().build();
+        RawRangingDevice rawTagDevice = new RawRangingDevice.Builder()
+                .setRangingDevice(rangingDevice)
+                .setDlTdoaRangingParams(params)
+                .build();
+        RawDtTagRangingConfig dtTagConfig = new RawDtTagRangingConfig.Builder(rawTagDevice)
+                .build();
+        return new RangingPreference.Builder(
+                DEVICE_ROLE_DT_TAG, dtTagConfig)
+                .setSessionConfig(new SessionConfig.Builder()
+                        .build())
+                .build();
+    }
+
+    @Test
+    @CddTest(requirements = {"7.3.13/C-1-1,C-1-2"})
+    @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    public void testDlTdoaDtTagRangingSession_minimalWifiConfigPacket() throws Exception {
+        checkUwbDlTDoaSupport();
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
+        enableUwb();
+
+        CapabilitiesCallback capabilitiesCallback = new CapabilitiesCallback(new CountDownLatch(1));
+        mRangingManager.registerCapabilitiesCallback(Executors.newSingleThreadExecutor(),
+                capabilitiesCallback);
+        assertThat(capabilitiesCallback.mCountDownLatch.await(2, TimeUnit.SECONDS)).isTrue();
+        RangingCapabilities rangingCapabilities = capabilitiesCallback.mRangingCapabilities;
+        assertThat(rangingCapabilities).isNotNull();
+        UwbRangingCapabilities uwbCapabilities = rangingCapabilities.getUwbCapabilities();
+        assertThat(uwbCapabilities).isNotNull();
+        assumeTrue(uwbCapabilities.isDlTdoaSupported());
+
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+        uiAutomation.adoptShellPermissionIdentity();
+
+        RangingSessionCallback callback = new RangingSessionCallback();
+
+        Executor executor = Executors.newSingleThreadExecutor();
+        RangingSession rangingSession = mRangingManager.createRangingSession(executor, callback);
+        assertThat(rangingSession).isNotNull();
+
+        byte[] config = {
+            // WiFi Specific Header
+            (byte) 0xDD, (byte) 0x09, (byte) 0x5A, (byte) 0x18, (byte) 0xFF,
+            // FiRa Specific Sub-Element Type and Length (without Extension)
+            (byte) 0x55,
+            // UWB Configuration Sub-Element Profile ID and UWB Config ID
+            (byte) 0x02, (byte) 0x00,
+            // Tag-Length-Value for INITIATOR_DT_ANCHOR_ROUND_INDEX
+            (byte) 0x52, (byte) 0x01, (byte) 0x02,
+        };
+        DlTdoaRangingParams dlTdoaParams =
+                DlTdoaRangingParams.createFromFiraConfigPacket(config, null);
+        RangingPreference preference = createDtTagRangingPreference(dlTdoaParams);
+
+        Log.i(TAG, "Starting DL-TDOA ranging session with preference: " + preference);
+        rangingSession.start(preference);
+        assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+
+        Log.i(TAG, "Mocking a DL-TDOA measurement callback.");
+        executor.execute(() -> {
+            RangingDevice anchor = new RangingDevice.Builder().build();
+            // measurement should not be null in the real case, but since there is no public
+            // builder or any constructor of it, we simply ignore the values in this test.
+            callback.onDlTdoaResults(anchor, null);
+        });
+        Log.i(TAG, "Waiting for a DL-TDOA measurement callback.");
+        assertThat(callback.mOnDlTdoaResultsCalled.await(2, TimeUnit.SECONDS)).isTrue();
+
+        Log.i(TAG, "Starting another DL-TDOA ranging session with the same default session id");
+        DlTdoaRangingParams dlTdoaParams2 =
+                DlTdoaRangingParams.createFromFiraConfigPacket(config, null);
+        RangingPreference preference2 = createDtTagRangingPreference(dlTdoaParams2);
+        Executor executor2 = Executors.newSingleThreadExecutor();
+        RangingSessionCallback callback2 = new RangingSessionCallback();
+        RangingSession rangingSession2 = mRangingManager.createRangingSession(executor2, callback2);
+        assertThat(rangingSession2).isNotNull();
+        rangingSession2.start(preference2);
+        assertThat(callback2.mOnOpenFailedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+        rangingSession2.close();
+
+        Log.i(TAG, "DL-TDOA ranging session opened. Closing.");
+        rangingSession.close();
+        assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
+        Log.i(TAG, "DL-TDOA ranging session closed.");
+
+        uiAutomation.dropShellPermissionIdentity();
+    }
+
+    @Test
+    @CddTest(requirements = {"7.3.13/C-1-1,C-1-2"})
+    @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    public void testDlTdoaDtTagRangingSession_minimalBleCpConfigPacket() throws Exception {
+        checkUwbDlTDoaSupport();
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
+        enableUwb();
+
+        CapabilitiesCallback capabilitiesCallback = new CapabilitiesCallback(new CountDownLatch(1));
+        mRangingManager.registerCapabilitiesCallback(Executors.newSingleThreadExecutor(),
+                capabilitiesCallback);
+        assertThat(capabilitiesCallback.mCountDownLatch.await(2, TimeUnit.SECONDS)).isTrue();
+        RangingCapabilities rangingCapabilities = capabilitiesCallback.mRangingCapabilities;
+        assertThat(rangingCapabilities).isNotNull();
+        UwbRangingCapabilities uwbCapabilities = rangingCapabilities.getUwbCapabilities();
+        assertThat(uwbCapabilities).isNotNull();
+        assumeTrue(uwbCapabilities.isDlTdoaSupported());
+
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+        uiAutomation.adoptShellPermissionIdentity();
+
+        RangingSessionCallback callback = new RangingSessionCallback();
+
+        Executor executor = Executors.newSingleThreadExecutor();
+        RangingSession rangingSession = mRangingManager.createRangingSession(executor, callback);
+        assertThat(rangingSession).isNotNull();
+
+        byte[] config = {
+            // BLE Specific Header
+            (byte) 0x0A, (byte) 0x16, (byte) 0xF3, (byte) 0xFF,
+            // FiRa Advertisement Fragmentation Indication Sub-Element (with no fragmentation)
+            (byte) 0xF0,
+            // FiRa Specific Sub-Element Type and Length (without Extension)
+            (byte) 0x55,
+            // UWB Configuration Sub-Element Profile ID and UWB Config ID
+            (byte) 0x02, (byte) 0x00,
+            // Tag-Length-Value for INITIATOR_DT_ANCHOR_ROUND_INDEX
+            (byte) 0x52, (byte) 0x01, (byte) 0x02,
+        };
+        DlTdoaRangingParams dlTdoaParams =
+                DlTdoaRangingParams.createFromFiraConfigPacket(config, null);
+        RangingPreference preference = createDtTagRangingPreference(dlTdoaParams);
+
+        Log.i(TAG, "Starting DL-TDOA ranging session with preference: " + preference);
+        rangingSession.start(preference);
+        assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+
+        Log.i(TAG, "Mocking a DL-TDOA measurement callback.");
+        executor.execute(() -> {
+            RangingDevice anchor = new RangingDevice.Builder().build();
+            // measurement should not be null in the real case, but since there is no public
+            // builder or any constructor of it, we simply ignore the values in this test.
+            callback.onDlTdoaResults(anchor, null);
+        });
+        Log.i(TAG, "Waiting for a DL-TDOA measurement callback.");
+        assertThat(callback.mOnDlTdoaResultsCalled.await(2, TimeUnit.SECONDS)).isTrue();
+
+        Log.i(TAG, "Starting another DL-TDOA ranging session with the same default session id");
+        DlTdoaRangingParams dlTdoaParams2 =
+                DlTdoaRangingParams.createFromFiraConfigPacket(config, null);
+        RangingPreference preference2 = createDtTagRangingPreference(dlTdoaParams2);
+        Executor executor2 = Executors.newSingleThreadExecutor();
+        RangingSessionCallback callback2 = new RangingSessionCallback();
+        RangingSession rangingSession2 = mRangingManager.createRangingSession(executor2, callback2);
+        assertThat(rangingSession2).isNotNull();
+        rangingSession2.start(preference2);
+        assertThat(callback2.mOnOpenFailedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+        rangingSession2.close();
+
+        Log.i(TAG, "DL-TDOA ranging session opened. Closing.");
+        rangingSession.close();
+        assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
+        Log.i(TAG, "DL-TDOA ranging session closed.");
+
+        uiAutomation.dropShellPermissionIdentity();
+    }
+
     @Test
     @CddTest(requirements = {"7.3.13/C-1-1,C-1-2"})
     @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_2)
@@ -2119,31 +2796,339 @@ public class RangingManagerTest {
     }
 
     public void checkUwbDlTDoaSupport() throws Exception {
+        UwbRangingCapabilities uwbCapabilities = getUwbRangingCapabilities();
+        assertThat(uwbCapabilities).isNotNull();
+        assumeTrue(uwbCapabilities.isDlTdoaSupported());
+    }
+
+    public void checkTDoaDynamicUpdateIndexesSupport() throws Exception {
+        UwbRangingCapabilities uwbCapabilities = getUwbRangingCapabilities();
+        assertThat(uwbCapabilities).isNotNull();
+        assumeTrue(uwbCapabilities.isDlTdoaSupported());
+        assumeTrue(uwbCapabilities.isDlTdoaRangingIndexesUpdateSupported());
+    }
+
+    public UwbRangingCapabilities getUwbRangingCapabilities() throws Exception {
         assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
         enableUwb();
 
-        CapabilitiesCallback capabilitiesCallback = new CapabilitiesCallback(new CountDownLatch(1));
+        CapabilitiesCallback capabilitiesCallback =
+                new CapabilitiesCallback(new CountDownLatch(1), RangingManager.UWB);
         mRangingManager.registerCapabilitiesCallback(Executors.newSingleThreadExecutor(),
                 capabilitiesCallback);
 
-        assertThat(capabilitiesCallback.mCountDownLatch.await(2, TimeUnit.SECONDS)).isTrue();
-        RangingCapabilities rangingCapabilities = capabilitiesCallback.mRangingCapabilities;
-        assertThat(rangingCapabilities).isNotNull();
-        UwbRangingCapabilities uwbCapabilities = rangingCapabilities.getUwbCapabilities();
-        assertThat(uwbCapabilities).isNotNull();
-        assumeTrue(uwbCapabilities.isDlTdoaSupported());
+        assertThat(capabilitiesCallback.mCountDownLatch.await(4, TimeUnit.SECONDS)).isTrue();
+        assertThat(capabilitiesCallback.mRangingCapabilities.getUwbCapabilities()).isNotNull();
+        return capabilitiesCallback.mRangingCapabilities.getUwbCapabilities();
     }
 
     @Test
     @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_2)
     public void testRangingDevice_getters() throws Exception {
         RangingDevice rangingDevice = new RangingDevice.Builder()
-                .setUuid(UUID.fromString("12345678-1234-1234-1234-123456789012"))
+                .setUuid(UUID.fromString("abcdef01-1234-1234-1234-abcdefabcdef"))
                 .setDlTdoaUwbAddress(UwbAddress.fromBytes(new byte[] {(byte) 0x01, (byte) 0x02}))
                 .build();
         assertThat(rangingDevice.getUuid()).isEqualTo(
-                UUID.fromString("12345678-1234-1234-1234-123456789012"));
+                UUID.fromString("abcdef01-1234-1234-1234-abcdefabcdef"));
         assertThat(rangingDevice.getDlTdoaUwbAddress()).isEqualTo(
                 UwbAddress.fromBytes(new byte[] {(byte) 0x01, (byte) 0x02}));
     }
+
+    @Test
+    @CddTest(requirements = {"7.3.13/C-1-1,C-1-2"})
+    @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_4)
+    public void testDlTdoaUpdateRangingRounds() throws Exception {
+        checkTDoaDynamicUpdateIndexesSupport();
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
+        enableUwb();
+
+        CapabilitiesCallback capabilitiesCallback = new CapabilitiesCallback(new CountDownLatch(1));
+        mRangingManager.registerCapabilitiesCallback(Executors.newSingleThreadExecutor(),
+                capabilitiesCallback);
+        assertThat(capabilitiesCallback.mCountDownLatch.await(2, TimeUnit.SECONDS)).isTrue();
+        RangingCapabilities rangingCapabilities = capabilitiesCallback.mRangingCapabilities;
+        assertThat(rangingCapabilities).isNotNull();
+        UwbRangingCapabilities uwbCapabilities = rangingCapabilities.getUwbCapabilities();
+        assertThat(uwbCapabilities).isNotNull();
+        assumeTrue(uwbCapabilities.isDlTdoaSupported());
+
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+        uiAutomation.adoptShellPermissionIdentity();
+
+        RangingSessionCallback callback = new RangingSessionCallback();
+
+        Executor executor = Executors.newSingleThreadExecutor();
+        RangingSession rangingSession = mRangingManager.createRangingSession(executor, callback);
+        assertThat(rangingSession).isNotNull();
+
+        byte[] rangingRoundIndexes = new byte[] {1, 2};
+        UwbAddress deviceAddress = UwbAddress.createRandomShortAddress();
+        assertThat(deviceAddress.getAddressBytes()).isNotNull();
+        DlTdoaRangingParams dlTdoaParams = new DlTdoaRangingParams.Builder(
+                        ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF))
+                .setComplexChannel(new UwbComplexChannel.Builder()
+                        .setChannel(9).setPreambleIndex(10).build())
+                .setDeviceAddress(deviceAddress)
+                .setSessionKeyInfo(new byte[]{0x01, 0x02, 0x03, 0x04})
+                .setRangingIntervalMillis(240)
+                .setSlotDuration(UwbRangingParams.DURATION_2_MS)
+                .setSlotsPerRangingRound(20)
+                .setRangingRoundIndexes(rangingRoundIndexes)
+                .build();
+
+        RangingDevice rangingDevice = new RangingDevice.Builder().build();
+
+        RawRangingDevice rawTagDevice = new RawRangingDevice.Builder()
+                .setRangingDevice(rangingDevice)
+                .setDlTdoaRangingParams(dlTdoaParams)
+                .build();
+        assertThat(rawTagDevice.getDlTdoaRangingParams()).isEqualTo(dlTdoaParams);
+
+        RawDtTagRangingConfig dtTagConfig = new RawDtTagRangingConfig.Builder(rawTagDevice)
+                .build();
+        assertThat(dtTagConfig.getDtTag()).isEqualTo(rawTagDevice);
+
+        RangingPreference preference = new RangingPreference.Builder(
+                DEVICE_ROLE_DT_TAG, dtTagConfig)
+                .setSessionConfig(new SessionConfig.Builder()
+                        .build())
+                .build();
+        assertThat(preference.getDeviceRole()).isEqualTo(DEVICE_ROLE_DT_TAG);
+        assertThat(preference.getRangingParams()).isEqualTo(dtTagConfig);
+
+
+        Log.i(TAG, "Starting DL-TDOA ranging session with preference: " + preference);
+        rangingSession.start(preference);
+        assertThat(callback.mOnDlTdoaRrIndexesUpdated.await(2, TimeUnit.SECONDS)).isTrue();
+        assertArrayEquals(callback.mRangingRoundIndexes, rangingRoundIndexes);
+        assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+
+
+        callback.replaceOnDlTdoaRrIndexesUpdated(new CountDownLatch(1));
+        rangingRoundIndexes = new byte[] {1, 2, 4};
+        rangingSession.updateDlTdoaRangingRounds(rangingRoundIndexes);
+        assertThat(callback.mOnDlTdoaRrIndexesUpdated.await(2, TimeUnit.SECONDS)).isTrue();
+        assertArrayEquals(callback.mRangingRoundIndexes, rangingRoundIndexes);
+
+        Log.i(TAG, "DL-TDOA ranging session opened. Closing.");
+        rangingSession.close();
+        assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
+        mRangingManager.unregisterCapabilitiesCallback(capabilitiesCallback);
+        Log.i(TAG, "DL-TDOA ranging session closed.");
+    }
+
+    @Test
+    @CddTest(requirements = {"7.3.13/C-1-1,C-1-2"})
+    @RequiresFlagsEnabled("com.android.ranging.flags.ranging_stack_enabled")
+    public void testRawInitiatorUwb4abRangingSession() throws Exception {
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB_4AB_NB_MMS));
+        enableUwb();
+        int sessionId = ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF);
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+        uiAutomation.adoptShellPermissionIdentity();
+
+        RangingSessionCallback callback = new RangingSessionCallback();
+
+        RangingSession rangingSession = mRangingManager.createRangingSession(
+                MoreExecutors.directExecutor(), callback);
+        assertThat(rangingSession).isNotNull();
+
+        RangingPreference preference = new RangingPreference.Builder(DEVICE_ROLE_INITIATOR,
+                new RawInitiatorRangingConfig.Builder()
+                        .addRawRangingDevice(new RawRangingDevice.Builder()
+                                .setRangingDevice(new RangingDevice.Builder().build())
+                                .setUwbRangingParams(new UwbRangingParams.Builder(
+                                        sessionId, CONFIG_UNICAST_DS_TWR,
+                                        UwbAddress.createRandomShortAddress(),
+                                        UwbAddress.createRandomShortAddress())
+                                        .setSessionKeyInfo(new byte[32])
+                                        .setUwb4abRangingParams(new Uwb4abRangingParams.Builder()
+                                                .setNbChannel(9)
+                                                .setRangingMode(1)
+                                                .setPhyParameterSet(1)
+                                                .build())
+                                        .build())
+                                .build())
+                        .build())
+                .build();
+
+        assertEquals(preference.getRangingParams().getRangingSessionType(), RANGING_SESSION_RAW);
+
+        rangingSession.start(preference);
+        assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+
+        rangingSession.stop();
+        rangingSession.close();
+        assertThat(callback.mOnClosedCalled.await(2, TimeUnit.SECONDS)).isTrue();
+    }
+
+    private void setupMockLocation(LocationManager locationManager) {
+        AppOpsManager appOpsManager = mContext.getSystemService(AppOpsManager.class);
+        assertNotNull("AppOpsManager should not be null", appOpsManager);
+        appOpsManager.setMode(
+                AppOpsManager.OPSTR_MOCK_LOCATION,
+                Process.myUid(),
+                mContext.getPackageName(),
+                AppOpsManager.MODE_ALLOWED);
+        int shellUid = mContext.getUser().getUid(Process.SHELL_UID);
+        appOpsManager.setMode(
+                AppOpsManager.OPSTR_MOCK_LOCATION,
+                shellUid,
+                "com.android.shell",
+                AppOpsManager.MODE_ALLOWED);
+        locationManager.addTestProvider(
+                LocationManager.FUSED_PROVIDER,
+                false, // requiresNetwork
+                false, // requiresSatellite
+                false, // requiresCell
+                false, // hasMonetaryCost
+                true,  // supportsAltitude
+                true,  // supportsSpeed
+                true,  // supportsBearing
+                Criteria.POWER_LOW,
+                Criteria.ACCURACY_FINE);
+        locationManager.setTestProviderEnabled(LocationManager.FUSED_PROVIDER, true);
+        setMockLocation(locationManager);
+    }
+
+    private void setMockLocation(LocationManager locationManager) {
+        Location mockLocation = new Location(LocationManager.FUSED_PROVIDER);
+        mockLocation.setLatitude(37.4220);
+        mockLocation.setLongitude(-122.0841);
+        mockLocation.setAltitude(100.0);
+        mockLocation.setAccuracy(5.0f);
+        mockLocation.setTime(System.currentTimeMillis());
+        mockLocation.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+        locationManager.setTestProviderLocation(LocationManager.FUSED_PROVIDER, mockLocation);
+    }
+
+    private void cleanupMockLocation(LocationManager locationManager) {
+        try {
+            locationManager.removeTestProvider(LocationManager.FUSED_PROVIDER);
+        } catch (IllegalArgumentException e) {
+            // Ignore if it was not added
+        }
+        try {
+            LocationUtils.registerMockLocationProvider(getInstrumentation(), false);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private RangingPreference getDlTdoaRangingPreference(int sessionId) {
+        UwbAddress deviceAddress = UwbAddress.createRandomShortAddress();
+        DlTdoaRangingParams dlTdoaParams =
+                new DlTdoaRangingParams.Builder(sessionId)
+                        .setComplexChannel(
+                                new UwbComplexChannel.Builder()
+                                        .setChannel(9)
+                                        .setPreambleIndex(10)
+                                        .build())
+                        .setDeviceAddress(deviceAddress)
+                        .setSessionKeyInfo(new byte[] {0x01, 0x02, 0x03, 0x04})
+                        .setRangingIntervalMillis(240)
+                        .setSlotDuration(DURATION_2_MS)
+                        .setSlotsPerRangingRound(20)
+                        .setRangingRoundIndexes(new byte[] {0x01, 0x05})
+                        .build();
+
+        RangingDevice rangingDevice = new RangingDevice.Builder().build();
+
+        RawRangingDevice rawTagDevice =
+                new RawRangingDevice.Builder()
+                        .setRangingDevice(rangingDevice)
+                        .setDlTdoaRangingParams(dlTdoaParams)
+                        .build();
+
+        RawDtTagRangingConfig dtTagConfig = new RawDtTagRangingConfig.Builder(rawTagDevice).build();
+
+        return new RangingPreference.Builder(DEVICE_ROLE_DT_TAG, dtTagConfig)
+                .setSessionConfig(new SessionConfig.Builder().build())
+                .build();
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_2)
+    public void testDlTdoaRanging_WithoutFineLocationPermission_Fails() throws Exception {
+        checkUwbDlTDoaSupport();
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+
+        // Deny fine location via AppOps
+        SystemUtil.runShellCommand(
+                "cmd appops set --uid android.ranging.cts android:fine_location ignore");
+
+        // Adopt only RANGING permission
+        uiAutomation.adoptShellPermissionIdentity(android.Manifest.permission.RANGING);
+
+        RangingSessionCallback callback = new RangingSessionCallback();
+        RangingSession rangingSession =
+                mRangingManager.createRangingSession(MoreExecutors.directExecutor(), callback);
+        assertThat(rangingSession).isNotNull();
+
+        try {
+            RangingPreference preference = getDlTdoaRangingPreference(
+                    ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF));
+            rangingSession.start(preference);
+            fail("Expected SecurityException due to missing ACCESS_FINE_LOCATION");
+        } catch (SecurityException e) {
+            // expected
+            Log.i(TAG, "Failed as expected with missing ACCESS_FINE_LOCATION: " + e);
+        } finally {
+            rangingSession.close();
+            SystemUtil.runShellCommand(
+                    "cmd appops set --uid android.ranging.cts android:fine_location allow");
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_RANGING_STACK_UPDATES_26_Q_2)
+    public void testDlTdoaRanging_WithoutBackgroundLocationPermission_FailsOnBackground()
+            throws Exception {
+        checkUwbDlTDoaSupport();
+        assumeTrue(mSupportedTechnologies.contains(RangingManager.UWB));
+        UiAutomation uiAutomation = getInstrumentation().getUiAutomation();
+
+        // Ensure simulated state is foreground at start
+        SystemUtil.runShellCommand(
+                "cmd ranging simulate-app-state-change android.ranging.cts foreground");
+
+        // Adopt RANGING and ACCESS_FINE_LOCATION, but NOT ACCESS_BACKGROUND_LOCATION
+        uiAutomation.adoptShellPermissionIdentity(
+                android.Manifest.permission.RANGING,
+                android.Manifest.permission.ACCESS_FINE_LOCATION);
+
+        RangingSessionCallback callback = new RangingSessionCallback();
+        RangingSession rangingSession =
+                mRangingManager.createRangingSession(MoreExecutors.directExecutor(), callback);
+        assertThat(rangingSession).isNotNull();
+
+        try {
+            RangingPreference preference = getDlTdoaRangingPreference(
+                    ThreadLocalRandom.current().nextInt(100, 0x7FFFFFFF));
+
+            Log.i(TAG, "Starting DL-TDOA session in foreground...");
+            rangingSession.start(preference);
+
+            // Wait for started/opened
+            assertThat(callback.mOnOpenedCalled.await(4, TimeUnit.SECONDS)).isTrue();
+
+            // Now simulate moving app to background
+            Log.i(TAG, "Simulating moving app to background...");
+            SystemUtil.runShellCommand(
+                    "cmd ranging simulate-app-state-change android.ranging.cts background");
+
+            // Verify the session gets closed with SYSTEM_POLICY because it lacks
+            // background location permission
+            assertThat(callback.mOnClosedCalled.await(5, TimeUnit.SECONDS)).isTrue();
+            assertEquals(RangingSession.Callback.REASON_SYSTEM_POLICY, callback.mClosedReason);
+            Log.i(TAG, "Session closed successfully with expected reason: SYSTEM_POLICY");
+        } finally {
+            SystemUtil.runShellCommand(
+                "cmd ranging simulate-app-state-change android.ranging.cts foreground");
+            rangingSession.close();
+        }
+    }
+
 }

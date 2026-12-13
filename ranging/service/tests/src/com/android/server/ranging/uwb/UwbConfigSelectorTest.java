@@ -43,6 +43,8 @@ import static com.android.server.ranging.common.RangingUtils.bitset;
 import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertFalse;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -59,6 +61,8 @@ import android.util.Range;
 import androidx.test.filters.SmallTest;
 
 import com.android.ranging.uwb.backend.internal.Utils;
+import com.android.server.ranging.RangingInjector;
+import com.android.server.ranging.RangingTechnology;
 import com.android.server.ranging.oob.packets.DeviceType;
 import com.android.server.ranging.oob.packets.UwbCapabilities;
 import com.android.server.ranging.oob.packets.UwbConfiguration;
@@ -117,6 +121,9 @@ public class UwbConfigSelectorTest {
     @Mock(answer = Answers.RETURNS_DEEP_STUBS)
     private UwbRangingCapabilities mMockLocalCapabilities;
 
+    @Mock
+    private RangingInjector mMockRangingInjector;
+
     private void mockConfiguredRangingIntervalRange(Range<Duration> range) {
         when(mMockOobConfig.getRangingIntervalRange()).thenReturn(range);
         when(mMockOobConfig.getFastestRangingInterval()).thenReturn(range.getLower());
@@ -126,9 +133,13 @@ public class UwbConfigSelectorTest {
     /** Create class under test */
     private UwbConfigSelector createConfigSelector() throws ConfigSelectionException {
         return new UwbConfigSelector(
-                mMockSessionConfig, mMockOobConfig,
-                mock(SessionHandle.class, Answers.RETURNS_DEEP_STUBS), mMockLocalCapabilities,
-                DEVICETYPE_PHONE);
+                RangingTechnology.UWB,
+                mMockSessionConfig,
+                mMockOobConfig,
+                mock(SessionHandle.class, Answers.RETURNS_DEEP_STUBS),
+                mMockLocalCapabilities,
+                DEVICETYPE_PHONE,
+                mMockRangingInjector);
     }
 
     private UwbCapabilities.Builder createCapabilities(byte peerId) {
@@ -162,6 +173,9 @@ public class UwbConfigSelectorTest {
                 .thenReturn(DEFAULT_SUPPORTED_SLOT_DURATIONS);
         when(mMockLocalCapabilities.isAzimuthalAngleSupported()).thenReturn(true);
         when(mMockLocalCapabilities.getCountryCode()).thenReturn("US");
+        when(mMockRangingInjector.getDeviceTypePowerRank(eq(DEVICETYPE_PHONE))).thenReturn(1);
+        when(mMockRangingInjector.getDeviceTypePowerRank(argThat(
+                arg -> arg != DEVICETYPE_PHONE))).thenReturn(0);
     }
 
     @Test
@@ -578,5 +592,34 @@ public class UwbConfigSelectorTest {
             assertThat(peerConfig.getPreambleIndex()).isEqualTo(UWB_PREAMBLE_CODE_INDEX_10);
             assertThat(peerConfig.getSlotDuration()).isEqualTo(DURATION_2_MS);
         }
+    }
+
+    @Test
+    public void selectCommonConfigs_shouldRegenerateSessionIdAndKey()
+            throws ConfigSelectionException {
+        RangingDevice peer = new RangingDevice.Builder().build();
+        UwbConfigSelector configSelector = createConfigSelector();
+        configSelector.addPeerCapabilities(
+                peer, createCapabilities((byte) 0).build(), DEVICETYPE_PHONE);
+
+        UwbConfig localConfig =
+                (UwbConfig)
+                        Iterables.getOnlyElement(configSelector.selectLocalConfigs(Set.of(peer)));
+        UwbConfiguration peerConfig = (UwbConfiguration) configSelector.selectRemoteConfig(peer);
+
+        assertThat(localConfig.getParameters().getSessionId()).isEqualTo(peerConfig.getSessionId());
+        assertThat(localConfig.getParameters().getSessionKeyInfo())
+                .isEqualTo(peerConfig.getSessionKey());
+
+        configSelector.selectCommonConfig();
+
+        UwbConfig localConfig2 =
+                (UwbConfig)
+                        Iterables.getOnlyElement(configSelector.selectLocalConfigs(Set.of(peer)));
+
+        assertThat(localConfig2.getParameters().getSessionId())
+                .isNotEqualTo(peerConfig.getSessionId());
+        assertThat(localConfig2.getParameters().getSessionKeyInfo())
+                .isNotEqualTo(peerConfig.getSessionKey());
     }
 }

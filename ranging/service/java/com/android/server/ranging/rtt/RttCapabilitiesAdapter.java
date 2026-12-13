@@ -46,25 +46,36 @@ public class RttCapabilitiesAdapter extends CapabilitiesAdapter {
     private final RttServiceImpl mRttService;
 
     /** @return true if WiFi RTT is supported in the provided context, false otherwise */
-    public static boolean isSupported(Context context) {
+    public static boolean isSupported(Context context, RangingInjector injector) {
         return context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE)
                 && context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI_RTT)
-                && RangingInjector.getInstance().isRangingTechnologyEnabled(RangingTechnology.RTT);
+                && injector.isRangingTechnologyEnabled(RangingTechnology.RTT);
     }
+
+    private WifiAwareStateChangeReceiver mReceiver = null;
 
     public RttCapabilitiesAdapter(
             @NonNull Context context,
-            @NonNull TechnologyAvailabilityListener listener
+            @NonNull TechnologyAvailabilityListener listener,
+            @NonNull RangingInjector injector
     ) {
         super(listener);
         mContext = context;
-        if (isSupported(mContext)) {
+        if (isSupported(mContext, injector)) {
             mRttService = new RttServiceImpl(context, RangingManager.WIFI_NAN_RTT);
-            WifiAwareStateChangeReceiver receiver = new WifiAwareStateChangeReceiver();
+            mReceiver = new WifiAwareStateChangeReceiver();
             IntentFilter filter = new IntentFilter(ACTION_WIFI_AWARE_STATE_CHANGED);
-            mContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            mContext.registerReceiver(mReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             mRttService = null;
+        }
+    }
+
+    @Override
+    public void shutdown() {
+        if (mReceiver != null) {
+            mContext.unregisterReceiver(mReceiver);
+            mReceiver = null;
         }
     }
 

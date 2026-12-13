@@ -16,20 +16,21 @@
 
 package android.ranging;
 
+import android.annotation.Hide;
 import android.content.AttributionSource;
 import android.os.Process;
 import android.os.RemoteException;
+import android.ranging.RangingSession.Callback.FusionFailedReason;
 import android.ranging.oob.IOobSendDataListener;
 import android.ranging.oob.OobHandle;
+import android.ranging.sensorfusion.OdometryConfig;
 import android.util.Log;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 
-/**
- * @hide
- */
+@Hide
 public final class RangingSessionManager extends IRangingCallbacks.Stub {
 
     private static final String TAG = "RangingSessionManager";
@@ -146,6 +147,37 @@ public final class RangingSessionManager extends IRangingCallbacks.Stub {
             return;
         }
         mSessions.get(session).onMotionReceived(peer, motion);
+    }
+
+    @Override
+    public void onRangingRoundsUpdateDtTagStatus(SessionHandle session,
+            byte[] rangingRoundIndexes) {
+        Log.v(TAG, "onRangingRoundsUpdateDtTagStatus - sessionHandle: " + session);
+        if (!mSessions.containsKey(session)) {
+            Log.e(TAG, "SessionHandle not found");
+            return;
+        }
+        mSessions.get(session).onDtRangingRoundsUpdated(rangingRoundIndexes);
+    }
+
+    @Override
+    public void onOdometryConfigured(SessionHandle session, OdometryConfig config) {
+        Log.v(TAG, "onOdometryConfigured - sessionHaadle: " + session);
+        if (!mSessions.containsKey(session)) {
+            Log.e(TAG, "SessionHandle not found");
+            return;
+        }
+        mSessions.get(session).onOdometryConfigured(config);
+    }
+
+    @Override
+    public void onSensorFusionFailed(SessionHandle session, @FusionFailedReason int reason) {
+        Log.v(TAG, "onSensorFusionFailed - sessionHandle: " + session + " reason: " + reason);
+        if (!mSessions.containsKey(session)) {
+            Log.e(TAG, "SessionHandle not found");
+            return;
+        }
+        mSessions.get(session).onSensorFusionFailed(reason);
     }
 
     /**

@@ -24,6 +24,7 @@ import android.ranging.RangingManager;
 
 import com.android.server.ranging.blerssi.BleRssiCapabilitiesAdapter;
 import com.android.server.ranging.cs.CsCapabilitiesAdapter;
+import com.android.server.ranging.location.LocationCapabilitiesAdapter;
 import com.android.server.ranging.rtt.RttCapabilitiesAdapter;
 import com.android.server.ranging.rtt.RttStationCapabilitiesAdapter;
 import com.android.server.ranging.uwb.UwbCapabilitiesAdapter;
@@ -43,7 +44,9 @@ public enum RangingTechnology {
     RTT(2), // Wifi NAN RTT 802.11mc
     RSSI(3), // BLE RSSI.
     RTT_STATION(4), // WiFi RTT 802.11mc
-    WIFI_PD(5); // WiFi PD
+    WIFI_PD(5), // WiFi PD
+    LOCATION(6), // Fused Location Provider (FLP)
+    UWB_4AB_NB_MMS(7); // UWB 15.4abNbMms Narrow-Band Assisted Ranging
 
     public static final ImmutableList<RangingTechnology> TECHNOLOGIES =
             ImmutableList.copyOf(RangingTechnology.values());
@@ -80,20 +83,24 @@ public enum RangingTechnology {
      * Check whether this technology is available given the provided context.
      * @return true if the technology is supported, false otherwise.
      */
-    public boolean isSupported(Context context) {
+    public boolean isSupported(Context context, RangingInjector injector) {
         switch (this) {
             case UWB:
-                return UwbCapabilitiesAdapter.isSupported(context);
+                return UwbCapabilitiesAdapter.isSupported(context, injector);
+            case UWB_4AB_NB_MMS:
+                return UwbCapabilitiesAdapter.isUwb4abSupported(context, injector);
             case CS:
-                return CsCapabilitiesAdapter.isSupported(context);
+                return CsCapabilitiesAdapter.isSupported(context, injector);
             case RTT:
-                return RttCapabilitiesAdapter.isSupported(context);
+                return RttCapabilitiesAdapter.isSupported(context, injector);
             case RSSI:
-                return BleRssiCapabilitiesAdapter.isSupported(context);
+                return BleRssiCapabilitiesAdapter.isSupported(context, injector);
             case RTT_STATION:
-                return RttStationCapabilitiesAdapter.isSupported(context);
+                return RttStationCapabilitiesAdapter.isSupported(context, injector);
             case WIFI_PD:
-                return WifiPdCapabilitiesAdapter.isSupported(context);
+                return WifiPdCapabilitiesAdapter.isSupported(context, injector);
+            case LOCATION:
+                return LocationCapabilitiesAdapter.isSupported(context, injector);
             default:
                 return false;
         }
@@ -150,7 +157,11 @@ public enum RangingTechnology {
     }
 
     /** Create enum from string */
-    public static RangingTechnology fromName(String name) {
-        return RangingTechnology.valueOf(name);
+    public static @Nullable RangingTechnology fromName(String name) {
+        try {
+            return RangingTechnology.valueOf(name);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

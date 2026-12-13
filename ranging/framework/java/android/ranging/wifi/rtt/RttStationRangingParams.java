@@ -16,7 +16,7 @@
 
 package android.ranging.wifi.rtt;
 
-import android.annotation.FlaggedApi;
+
 import android.annotation.NonNull;
 import android.net.wifi.WifiAnnotations;
 import android.os.Parcel;
@@ -24,7 +24,7 @@ import android.os.Parcelable;
 import android.ranging.raw.RawRangingDevice;
 import android.ranging.raw.RawRangingDevice.RangingUpdateRate;
 
-import com.android.ranging.flags.Flags;
+
 
 import java.util.Objects;
 
@@ -33,7 +33,7 @@ import java.util.Objects;
  * Round Trip Time (RTT) ranging.
  */
 
-@FlaggedApi(Flags.FLAG_RANGING_STACK_UPDATES_25Q4)
+
 public final class RttStationRangingParams implements Parcelable {
     private final String mBssid;
     private final int mChannelWidth;
@@ -196,9 +196,6 @@ public final class RttStationRangingParams implements Parcelable {
                 + " }";
     }
 
-    /**
-     * @hide
-     */
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
@@ -208,9 +205,6 @@ public final class RttStationRangingParams implements Parcelable {
                 && mRangingUpdateRate == that.mRangingUpdateRate;
     }
 
-    /**
-     * @hide
-     */
     @Override
     public int hashCode() {
         return Objects.hash(mBssid, mChannelWidth, mRangingUpdateRate);

@@ -30,8 +30,6 @@ import java.util.Objects;
  *
  * <p>The actual distance is interpreted as:
  *   {@link #getMeters()} +/- {@link #getErrorMeters()} at {@link #getConfidenceLevel()}
- *
- * @hide
  */
 @SystemApi
 public final class DistanceMeasurement implements Parcelable {
@@ -78,9 +76,6 @@ public final class DistanceMeasurement implements Parcelable {
         return mConfidenceLevel;
     }
 
-    /**
-     * @hide
-     */
     @Override
     public boolean equals(@Nullable Object obj) {
         if (this == obj) {
@@ -96,9 +91,6 @@ public final class DistanceMeasurement implements Parcelable {
         return false;
     }
 
-    /**
-     * @hide
-     */
     @Override
     public int hashCode() {
         return Objects.hash(mMeters, mErrorMeters, mConfidenceLevel);
@@ -133,7 +125,6 @@ public final class DistanceMeasurement implements Parcelable {
                 }
     };
 
-    /** @hide **/
     @Override
     public String toString() {
         return "DistanceMeasurement["

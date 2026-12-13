@@ -54,6 +54,9 @@ public class CapabilitiesProvider {
         public abstract @RangingTechnologyAvailability int getAvailability();
 
         public abstract @Nullable TechnologyCapabilities getCapabilities();
+
+        /** Shuts down the adapter. */
+        public void shutdown() {}
     }
 
     @IntDef({
@@ -105,6 +108,15 @@ public class CapabilitiesProvider {
         return mCachedCapabilities;
     }
 
+    /** Shuts down all registered capability adapters and clears cached state. */
+    public synchronized void shutdown() {
+        for (CapabilitiesAdapter adapter : mCapabilityAdapters.values()) {
+            adapter.shutdown();
+        }
+        mCapabilityAdapters.clear();
+        mCachedCapabilities = null;
+    }
+
     private synchronized RangingCapabilities.Builder queryAdaptersForCapabilities() {
         RangingCapabilities.Builder builder = new RangingCapabilities.Builder();
         for (RangingTechnology technology : mCapabilityAdapters.keySet()) {
@@ -123,6 +135,9 @@ public class CapabilitiesProvider {
     }
 
     private synchronized void initializeAdaptersForAllTechnologies() {
+        if (!mCapabilityAdapters.isEmpty()) {
+            return;
+        }
         Log.i(TAG, "Registering availability listeners for each technology");
         // Any calls to the corresponding technology stacks must be
         // done with a clear calling identity.

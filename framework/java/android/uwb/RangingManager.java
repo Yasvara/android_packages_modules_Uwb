@@ -16,6 +16,7 @@
 
 package android.uwb;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.AttributionSource;
@@ -29,9 +30,7 @@ import java.util.Hashtable;
 import java.util.List;
 import java.util.concurrent.Executor;
 
-/**
- * @hide
- */
+@Hide
 public class RangingManager extends android.uwb.IUwbRangingCallbacks.Stub {
     private final String mTag = "Uwb.RangingManager[" + this + "]";
 
@@ -336,7 +335,7 @@ public class RangingManager extends android.uwb.IUwbRangingCallbacks.Stub {
             }
 
             RangingSession session = mRangingSessionTable.get(sessionHandle);
-            session.onRangingPauseFailed(reason, parameters);
+            session.onRangingPauseFailed(convertToReason(reason), parameters);
         }
     }
 
@@ -365,7 +364,7 @@ public class RangingManager extends android.uwb.IUwbRangingCallbacks.Stub {
             }
 
             RangingSession session = mRangingSessionTable.get(sessionHandle);
-            session.onRangingResumeFailed(reason, parameters);
+            session.onRangingResumeFailed(convertToReason(reason), parameters);
         }
     }
 
@@ -394,7 +393,7 @@ public class RangingManager extends android.uwb.IUwbRangingCallbacks.Stub {
             }
 
             RangingSession session = mRangingSessionTable.get(sessionHandle);
-            session.onDataSendFailed(remoteDeviceAddress, reason, parameters);
+            session.onDataSendFailed(remoteDeviceAddress, convertToReason(reason), parameters);
         }
     }
 

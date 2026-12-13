@@ -32,12 +32,15 @@ import static com.android.server.ranging.common.RangingUtils.bitset;
 import static com.android.server.ranging.common.RangingUtils.macAddressToBytes;
 import static com.android.server.ranging.common.RangingUtils.privateAddressIfUserBuild;
 
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
+import android.location.LocationRequest;
 import android.net.MacAddress;
 import android.ranging.RangingCapabilities;
+import android.ranging.RangingManager;
 import android.ranging.RangingPreference;
 import android.ranging.SessionConfig;
 import android.ranging.ble.cs.BleCsRangingCapabilities;
-import android.ranging.ble.rssi.BleRssiRangingCapabilities;
 import android.ranging.oob.OobHandle;
 import android.ranging.uwb.UwbAddress;
 import android.ranging.uwb.UwbComplexChannel;
@@ -55,7 +58,9 @@ import androidx.annotation.NonNull;
 import com.android.server.ranging.RangingInjector;
 import com.android.server.ranging.RangingTechnology;
 import com.android.server.ranging.common.EmptyTechnologyConfig;
-import com.android.server.ranging.oob.packets.BleCsCapabilities;
+import com.android.server.ranging.location.LocationConfig;
+import com.android.server.ranging.oob.packets.BleCsCapabilitiesV1;
+import com.android.server.ranging.oob.packets.BleCsCapabilitiesV4;
 import com.android.server.ranging.oob.packets.BleCsConfiguration;
 import com.android.server.ranging.oob.packets.BleRssiCapabilities;
 import com.android.server.ranging.oob.packets.BleRssiConfiguration;
@@ -67,10 +72,14 @@ import com.android.server.ranging.oob.packets.Configuration;
 import com.android.server.ranging.oob.packets.ConfigurationRequestV1;
 import com.android.server.ranging.oob.packets.ConfigurationRequestV3;
 import com.android.server.ranging.oob.packets.DiscoveryChannels;
+import com.android.server.ranging.oob.packets.LocationCapabilities;
+import com.android.server.ranging.oob.packets.LocationConfiguration;
 import com.android.server.ranging.oob.packets.OobMessage;
 import com.android.server.ranging.oob.packets.PreambleType;
 import com.android.server.ranging.oob.packets.TechnologySet;
 import com.android.server.ranging.oob.packets.TechnologyTransitioning;
+import com.android.server.ranging.oob.packets.Uwb4abNbMmsCapabilities;
+import com.android.server.ranging.oob.packets.Uwb4abNbMmsConfiguration;
 import com.android.server.ranging.oob.packets.UwbCapabilities;
 import com.android.server.ranging.oob.packets.UwbConfiguration;
 import com.android.server.ranging.oob.packets.UwbDeviceRole;
@@ -83,6 +92,8 @@ import com.android.server.ranging.oob.packets.WifiPdCapabilities;
 import com.android.server.ranging.oob.packets.WifiPdUnauthenticatedConfiguration;
 import com.android.server.ranging.rtt.RttConfig;
 import com.android.server.ranging.session.ConfigurationManager.TechnologyConfig;
+import com.android.server.ranging.tak.TakServer;
+import com.android.server.ranging.tak.TakUtils;
 import com.android.server.ranging.uwb.UwbConfig;
 import com.android.server.ranging.wifipd.WifiPdConfig;
 import com.android.server.ranging.wifipd.WifiPdConfigSelector;
@@ -91,16 +102,20 @@ import com.google.common.collect.ImmutableBiMap;
 import com.google.common.collect.ImmutableSet;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
 public class OobResponderProtocol {
-    private static final String TAG = OobInitiatorProtocol.class.getSimpleName();
+    private static final String TAG = OobResponderProtocol.class.getSimpleName();
     private static final String FAKE_BLE_ADDRESS = "00:00:00:00:00:00";
 
     private final RangingInjector mInjector;
     private final UwbAddress mLocalUwbAddress;
     private Version mVersion = Version.Current;
+
+    private TakServer.TakServerConfig mTakServerConfig;
 
     public OobResponderProtocol(@NonNull RangingInjector injector) {
         mInjector = injector;
@@ -118,7 +133,7 @@ public class OobResponderProtocol {
      * technology. The specific response version depends on the negotiated protocol version.
      */
     public OobMessage getCapabilitiesResponse(CapabilitiesRequest request) {
-        if (request.getVersion() instanceof Version.Future) {
+        if (Byte.compareUnsigned(request.getVersion().toByte(), Version.Current.toByte()) >= 0) {
             mVersion = Version.Current;
         } else {
             mVersion = request.getVersion();
@@ -145,14 +160,93 @@ public class OobResponderProtocol {
                     .build());
         }
 
+        if (request.getRequestedTechnologies().getUwb4abNbMms() && uwb != null) {
+            supported.setUwb4abNbMms(true);
+            List<Integer> uwb4abModes =
+                    uwb.getUwb4abCapabilities() != null
+                            ? uwb.getUwb4abCapabilities().getSupported4abNbMmsRangingModes()
+                            : List.of();
+            List<Integer> uwb4abPhy =
+                    uwb.getUwb4abCapabilities() != null
+                            ? uwb.getUwb4abCapabilities().getSupported4abNbMmsPhyParameterSets()
+                            : List.of();
+            capabilities.add(
+                    new Uwb4abNbMmsCapabilities.Builder()
+                            .setAddress(mLocalUwbAddress.getAddressBytes())
+                            .setChannels(bitset(uwb.getSupportedChannels()))
+                            .setPreambleIndexes(
+                                    bitset(uwb.getSupportedPreambleIndexes(), i -> i - 1))
+                            .setConfigIds(bitset(uwb.getSupportedConfigIds()))
+                            .setMinInterval((short) uwb.getMinimumRangingInterval().toMillis())
+                            .setMinSlotDuration(
+                                    uwb.getSupportedSlotDurations().stream()
+                                            .min(Integer::compare)
+                                            .get()
+                                            .byteValue())
+                            .setRoles(
+                                    (byte)
+                                            (Byte.toUnsignedInt(UwbDeviceRole.Initiator.toByte())
+                                                    | Byte.toUnsignedInt(
+                                                            UwbDeviceRole.Responder.toByte())))
+                            .setSupported4abNbMmsRangingModes((byte) bitset(uwb4abModes))
+                            .setSupported4abNbMmsPhyParameterSets((byte) bitset(uwb4abPhy))
+                            .setSupported4abNbMmsNbChannelsMask(-1)
+                            .build());
+        }
+
         BleCsRangingCapabilities cs = myCapabilities.getCsCapabilities();
         if (request.getRequestedTechnologies().getBleCs() && cs != null) {
             supported.setBleCs(true);
-            capabilities.add(new BleCsCapabilities.Builder()
-                    .setAddress(macAddressToBytes(privateAddressIfUserBuild(
-                            cs.getBluetoothAddress())))
-                    .setSecurityLevels((byte) bitset(cs.getSupportedSecurityLevels()))
-                    .build());
+            BluetoothAdapter bluetoothAdapter = mInjector.getContext()
+                    .getSystemService(BluetoothManager.class).getAdapter();
+            String localBluetoothAddress = (bluetoothAdapter != null) ?
+                    bluetoothAdapter.getAddress() : FAKE_BLE_ADDRESS;
+
+            if (TakUtils.isBleCsTakEnabled(mInjector)) {
+                int oobVersionInt = Byte.toUnsignedInt(mVersion.toByte());
+                switch (oobVersionInt) {
+                    case 1, 2, 3 -> {
+                        capabilities.add(
+                                new BleCsCapabilitiesV1.Builder()
+                                        .setAddress(
+                                                macAddressToBytes(privateAddressIfUserBuild(
+                                                        localBluetoothAddress)))
+                                        .setSecurityLevels(
+                                                (byte) bitset(cs.getSupportedSecurityLevels()))
+                                        .build());
+                    }
+                    default -> {
+                        mTakServerConfig = new TakServer.TakServerConfig(bluetoothAdapter);
+                        capabilities.add(
+                                new BleCsCapabilitiesV4.Builder()
+                                        .setAddress(
+                                                macAddressToBytes(
+                                                        privateAddressIfUserBuild(
+                                                                localBluetoothAddress)))
+                                        .setSecurityLevels(
+                                                (byte) bitset(cs.getSupportedSecurityLevels()))
+                                        .setGattServiceUuid(
+                                                TakUtils.uuidToBytes(
+                                                        mTakServerConfig.getServiceUuid()))
+                                        .setL2capPsm((short) mTakServerConfig.getL2capPsm())
+                                        .setTakInitiatorAuthToken(
+                                                mTakServerConfig.getTakInitiatorAuthToken())
+                                        .setTakKey(mTakServerConfig.getTakKey())
+                                        .setTakSupported(mTakServerConfig.isTakSupported())
+                                        .build());
+                    }
+                }
+            } else {
+                capabilities.add(
+                        new BleCsCapabilitiesV1.Builder()
+                                .setAddress(
+                                        macAddressToBytes(
+                                                privateAddressIfUserBuild(
+                                                            localBluetoothAddress)))
+                                .setSecurityLevels(
+                                        (byte) bitset(cs.getSupportedSecurityLevels()))
+                                .build());
+            }
         }
 
         RttRangingCapabilities wifiNan = myCapabilities.getRttRangingCapabilities();
@@ -166,12 +260,11 @@ public class OobResponderProtocol {
                     .build());
         }
 
-        BleRssiRangingCapabilities rssi = myCapabilities.getBleRssiCapabilities();
-        if (request.getRequestedTechnologies().getBleRssi() && rssi != null) {
+        if (request.getRequestedTechnologies().getBleRssi()
+                && myCapabilities.isTechnologyEnabled(RangingManager.BLE_RSSI)) {
             supported.setBleRssi(true);
             capabilities.add(new BleRssiCapabilities.Builder()
-                    .setAddress(macAddressToBytes(privateAddressIfUserBuild(
-                            rssi.getBluetoothAddress())))
+                    .setAddress(macAddressToBytes(FAKE_BLE_ADDRESS))
                     .build());
         }
 
@@ -215,6 +308,14 @@ public class OobResponderProtocol {
                                             .setChannel165(discoveryChannels.contains(CHANNEL_165))
                                             .build())
                             .build());
+        }
+
+        if (request.getRequestedTechnologies().getLocation()
+                && myCapabilities.isTechnologyEnabled(RangingManager.LOCATION)) {
+            supported.setLocation(true);
+            capabilities.add(new LocationCapabilities.Builder()
+                    .setLatitudeLongitude(true)
+                    .build());
         }
 
         if (mVersion == Version.V1) {
@@ -273,6 +374,49 @@ public class OobResponderProtocol {
                                 UwbAddress.fromBytes(uwb.getAddress())))
                         .setDeviceRole(uwbDeviceRole(uwb.getDeviceRole()))
                         .build());
+                case Uwb4abNbMmsConfiguration uwb -> {
+                    UwbComplexChannel complexChannel =
+                            new UwbComplexChannel.Builder()
+                                    .setChannel(Byte.toUnsignedInt(uwb.getChannel()))
+                                    .setPreambleIndex(Byte.toUnsignedInt(uwb.getPreambleIndex()))
+                                    .build();
+                    UwbRangingParams rangingParams =
+                            new UwbRangingParams.Builder(
+                                            uwb.getSessionId(),
+                                            Byte.toUnsignedInt(uwb.getConfigId()),
+                                            mLocalUwbAddress,
+                                            UwbAddress.fromBytes(uwb.getAddress()))
+                                    .setSessionKeyInfo(uwb.getSessionKey())
+                                    .setComplexChannel(complexChannel)
+                                    .setRangingUpdateRate(
+                                            getUpdateRateFromIntervalMs(
+                                                    Short.toUnsignedInt(uwb.getInterval()),
+                                                    Byte.toUnsignedInt(uwb.getConfigId())))
+                                    .setSlotDuration(Byte.toUnsignedInt(uwb.getSlotDuration()))
+                                    .build();
+                    UwbConfig uwbConfig =
+                            new UwbConfig.Builder(rangingParams)
+                                    .setPeerAddresses(
+                                            ImmutableBiMap.of(
+                                                    handle.getRangingDevice(),
+                                                    UwbAddress.fromBytes(uwb.getAddress())))
+                                    .setDeviceRole(uwbDeviceRole(uwb.getDeviceRole()))
+                                    .set4abParameters(
+                                            new com.android.server.ranging.uwb.Uwb4abParameters
+                                                            .Builder()
+                                                    .setNbChannel(
+                                                            Byte.toUnsignedInt(
+                                                                    uwb.getSelectedNbChannel()))
+                                                    .setRangingMode(
+                                                            Byte.toUnsignedInt(
+                                                                    uwb.getRangingMode()))
+                                                    .setPhyParameterSet(
+                                                            Byte.toUnsignedInt(
+                                                                    uwb.getPhyParameterSet()))
+                                                    .build())
+                                    .build();
+                    configsBuilder.add(uwbConfig);
+                }
                 case BleCsConfiguration unused ->
                     // BLE CS does not need to be configured on responder.
                     configsBuilder.add(new EmptyTechnologyConfig(
@@ -329,6 +473,13 @@ public class OobResponderProtocol {
                                         .build(),
                                 new SessionConfig.Builder().build(),
                                 handle.getRangingDevice()));
+                case LocationConfiguration unused -> configsBuilder.add(
+                        new LocationConfig(
+                                Duration.ofMillis(5000),
+                                Duration.ofMillis(1000),
+                                LocationRequest.QUALITY_BALANCED_POWER_ACCURACY,
+                                ImmutableSet.of(handle.getRangingDevice()),
+                                RangingPreference.DEVICE_ROLE_RESPONDER));
                 default -> Log.w(TAG, "Received unhandled configuration");
             }
         }
@@ -341,5 +492,9 @@ public class OobResponderProtocol {
             case UwbDeviceRole.Initiator unused -> RangingPreference.DEVICE_ROLE_INITIATOR;
             case UwbDeviceRole.Responder unused -> RangingPreference.DEVICE_ROLE_RESPONDER;
         };
+    }
+
+    public TakServer.TakServerConfig getTakServerConfig() {
+        return mTakServerConfig;
     }
 }

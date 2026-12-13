@@ -6,6 +6,7 @@ The tests in this file are designed to be run with devices placed 1 meter apart.
 import json
 import pathlib
 import logging
+import random
 
 from android.platform.test.annotations import CddTest
 from mobly import asserts
@@ -73,12 +74,13 @@ class CtsMultiDeviceGenericRangingAccuracyTests(
         ranging_utils.log_uwb_distance_within_tolerance.
     """
     technology = ranging_params.RangingTechnology.UWB
-    ranging_utils.skip_if_any_device_is_wear([self.initiator, self.responder])
+    self.initiator.mbs.utilityDropShellPermission()
+    self.responder.mbs.utilityDropShellPermission()
     ranging_utils.skip_if_technology_not_supported(
         [self.initiator, self.responder], technology
     )
 
-    uwb_session_id = 5
+    uwb_session_id = random.randint(100, 0x7FFFFFFF)
     ranging_measure_count = _NUMBER_OF_UWB_TEST_SAMPLES
     initiator_preference = ranging_params.RangingPreference(
         device_role=ranging_params.DeviceRole.INITIATOR,
@@ -212,9 +214,6 @@ class CtsMultiDeviceGenericRangingAccuracyTests(
               reference_device_name=self.responder.serial,
           )
       )
-      self.initiator.ranging.submitMpcBleChannelSoundingPerformanceValue(
-          self.all_test_metrics["ble_cs_ranging_test"]["initiator"]["results_in_range"]
-      )
 
     finally:
       bluetooth_utils.ble_unbond(
@@ -253,6 +252,8 @@ class CtsMultiDeviceGenericRangingAccuracyTests(
     """
 
     technology = ranging_params.RangingTechnology.WIFI_RTT
+    self.initiator.mbs.utilityDropShellPermission()
+    self.responder.mbs.utilityDropShellPermission()
     ranging_utils.skip_if_any_device_is_wear([self.initiator, self.responder])
     ranging_utils.skip_if_technology_not_supported(
         [self.initiator, self.responder], technology
@@ -265,6 +266,8 @@ class CtsMultiDeviceGenericRangingAccuracyTests(
         lambda device: device.mbs.wifiEnable(),
         [[self.initiator], [self.responder]],
     )
+    self.initiator.mbs.utilityDropShellPermission()
+    self.responder.mbs.utilityDropShellPermission()
 
     initiator_preference = ranging_params.RangingPreference(
         device_role=ranging_params.DeviceRole.INITIATOR,
@@ -345,6 +348,8 @@ class CtsMultiDeviceGenericRangingAccuracyTests(
       """
 
       technology = ranging_params.RangingTechnology.WIFI_PD
+      self.initiator.mbs.utilityDropShellPermission()
+      self.responder.mbs.utilityDropShellPermission()
       ranging_utils.skip_if_any_device_is_wear([self.initiator, self.responder])
       ranging_utils.skip_if_technology_not_supported(
           [self.initiator, self.responder], technology
@@ -354,6 +359,8 @@ class CtsMultiDeviceGenericRangingAccuracyTests(
           lambda device: device.mbs.wifiEnable(),
           [[self.initiator], [self.responder]],
       )
+      self.initiator.mbs.utilityDropShellPermission()
+      self.responder.mbs.utilityDropShellPermission()
 
       ranging_measure_count = _NUMBER_OF_WIFI_PD_TEST_SAMPLES
       initiator_caps = self.initiator.ranging.getWifiPdCapabilities()

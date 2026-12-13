@@ -49,19 +49,6 @@ import java.util.concurrent.Executor;
  */
 public class UwbMakeBeforeBreakEngine implements RangingEngine {
     private static final String TAG = UwbMakeBeforeBreakEngine.class.getSimpleName();
-    /** Distance in meters where the transitioning should occur. */
-    private static final Range<Double> SWAP_THRESHOLD = Range.closed(6.0, 8.0);
-
-    /**
-     * How long to wait after starting a technology before it is deemed to have failed.
-     */
-    private static final Duration TECH_START_TIMEOUT = Duration.ofSeconds(5);
-    /**
-     * The lowest streak allowed (most consecutive ranging round failures) before the technology is
-     * deemed to have failed.
-     */
-    private static final int MIN_ALLOWED_STREAK = -6;
-
     /**
      * How long the session is allowed to continue with no data updates. If the session continues
      * for longer than this without reporting data, it will be stopped internally.
@@ -69,6 +56,11 @@ public class UwbMakeBeforeBreakEngine implements RangingEngine {
     private static final Duration NO_DATA_TIMEOUT = Duration.ofSeconds(10);
 
     private final RangingTechnology mAlt;
+    private final Range<Double> mSwapThreshold;
+    private final Duration mUwbStartTimeout;
+    private final Duration mAltStartTimeout;
+    private final int mUwbMinAllowedStreak;
+    private final int mAltMinAllowedStreak;
     private final EngineListener mListener;
     private final Executor mExecutor;
     private final RangingInjector mInjector;
@@ -102,6 +94,17 @@ public class UwbMakeBeforeBreakEngine implements RangingEngine {
             @NonNull Executor executor, @NonNull RangingInjector injector
     ) {
         mAlt = alternate;
+        double lowerThreshold =
+                injector.getDeviceConfigFacade().getUwbEngineLowerSwapThresholdCm() / 100.0;
+        double upperThreshold =
+                injector.getDeviceConfigFacade().getUwbEngineUpperSwapThresholdCm() / 100.0;
+        mSwapThreshold = Range.closed(lowerThreshold, upperThreshold);
+        mUwbStartTimeout =
+                Duration.ofMillis(injector.getDeviceConfigFacade().getUwbEngineUwbStartTimeoutMs());
+        mAltStartTimeout =
+                Duration.ofMillis(injector.getDeviceConfigFacade().getUwbEngineAltStartTimeoutMs());
+        mUwbMinAllowedStreak = injector.getDeviceConfigFacade().getUwbEngineUwbMinAllowedStreak();
+        mAltMinAllowedStreak = injector.getDeviceConfigFacade().getUwbEngineAltMinAllowedStreak();
         mListener = listener;
         mExecutor = executor;
         mInjector = injector;
@@ -146,7 +149,7 @@ public class UwbMakeBeforeBreakEngine implements RangingEngine {
         mStartUwb = mEventFactory.whenAll(
                 mAltStreakCounter
                         .count(new RawRangeMeters(mExecutor)
-                                .threshold(range -> range <= SWAP_THRESHOLD.upperEndpoint()))
+                                .threshold(range -> range <= mSwapThreshold.upperEndpoint()))
                         .threshold(count -> count >= 2),
                 mAltStreakCounter
                         .count(new DerivativeEstimator(0.4, mExecutor).threshold(d -> d < 0))
@@ -155,7 +158,7 @@ public class UwbMakeBeforeBreakEngine implements RangingEngine {
                 mUwbStreakCounter.count().threshold(count -> count >= 4),
                 mUwbStreakCounter
                         .count(new RawRangeMeters(mExecutor)
-                                .threshold(range -> range <= SWAP_THRESHOLD.lowerEndpoint()))
+                                .threshold(range -> range <= mSwapThreshold.lowerEndpoint()))
                         .threshold(count -> count >= 2),
                 mUwbStreakCounter
                         .count(new DerivativeEstimator(0.4, mExecutor).threshold(d -> d < 0))
@@ -165,7 +168,7 @@ public class UwbMakeBeforeBreakEngine implements RangingEngine {
         mStartAlt = mEventFactory.whenAll(
                 mUwbStreakCounter
                         .count(new RawRangeMeters(mExecutor)
-                                .threshold(range -> range >= SWAP_THRESHOLD.lowerEndpoint()))
+                                .threshold(range -> range >= mSwapThreshold.lowerEndpoint()))
                         .threshold(count -> count >= 2),
                 mUwbStreakCounter
                         .count(new DerivativeEstimator(0.4, mExecutor).threshold(d -> d > 0))
@@ -174,24 +177,42 @@ public class UwbMakeBeforeBreakEngine implements RangingEngine {
                 mAltStreakCounter.count().threshold(count -> count >= 4),
                 mAltStreakCounter
                         .count(new RawRangeMeters(mExecutor)
-                                .threshold(range -> range >= SWAP_THRESHOLD.upperEndpoint()))
+                                .threshold(range -> range >= mSwapThreshold.upperEndpoint()))
                         .threshold(count -> count >= 2),
                 mAltStreakCounter
                         .count(new DerivativeEstimator(0.4, mExecutor).threshold(d -> d > 0))
                         .threshold(count -> count >= 3));
 
         // Failure detection.
-        mAltFailure = mEventFactory.when(
-                mAltStreakCounter.count().threshold(count -> {
-                    Log.v(TAG, "Count of consecutive " + mAlt + " ranging round success/failure: "
-                            + count);
-                    return count <= MIN_ALLOWED_STREAK;
-                }));
-        mUwbFailure = mEventFactory.when(
-                mUwbStreakCounter.count().threshold(count -> {
-                    Log.v(TAG, "Count of consecutive UWB ranging round success/failure: " + count);
-                    return count <= MIN_ALLOWED_STREAK;
-                }));
+        mAltFailure =
+                mEventFactory.when(
+                        mAltStreakCounter
+                                .count()
+                                .threshold(
+                                        count -> {
+                                            Log.v(
+                                                    TAG,
+                                                    "Count of consecutive "
+                                                            + mAlt
+                                                            + " ranging round success/failure: "
+                                                            + count);
+                                            return mAltMinAllowedStreak != 0
+                                                    && count <= mAltMinAllowedStreak;
+                                        }));
+        mUwbFailure =
+                mEventFactory.when(
+                        mUwbStreakCounter
+                                .count()
+                                .threshold(
+                                        count -> {
+                                            Log.v(
+                                                    TAG,
+                                                    "Count of consecutive UWB ranging round"
+                                                            + " success/failure: "
+                                                            + count);
+                                            return mAltMinAllowedStreak != 0
+                                                    && count <= mUwbMinAllowedStreak;
+                                        }));
 
         startUwbFailureListener();
         startAltFailureListener();
@@ -309,14 +330,20 @@ public class UwbMakeBeforeBreakEngine implements RangingEngine {
     }
 
     private void startUwbFailureListener() {
-        mUwbStreakCounter.onStart(TECH_START_TIMEOUT);
+        if (mUwbStartTimeout.isZero()) {
+            return;
+        }
+        mUwbStreakCounter.onStart(mUwbStartTimeout);
         mUwbFailure.onNextOccurrence(unused ->
                 mListener.stopTechnologies(
                         Set.of(RangingTechnology.UWB), InternalReason.SYSTEM_POLICY));
     }
 
     private void startAltFailureListener() {
-        mAltStreakCounter.onStart(TECH_START_TIMEOUT);
+        if (mAltStartTimeout.isZero()) {
+            return;
+        }
+        mAltStreakCounter.onStart(mAltStartTimeout);
         mAltFailure.onNextOccurrence(unused ->
                 mListener.stopTechnologies(Set.of(mAlt), InternalReason.SYSTEM_POLICY));
     }

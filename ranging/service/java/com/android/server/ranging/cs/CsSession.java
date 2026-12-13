@@ -20,7 +20,6 @@ import static android.ranging.raw.RawRangingDevice.UPDATE_RATE_FREQUENT;
 import static android.ranging.raw.RawRangingDevice.UPDATE_RATE_INFREQUENT;
 import static android.ranging.raw.RawRangingDevice.UPDATE_RATE_NORMAL;
 
-import static com.android.bluetooth.flags.Flags.includePowerAndRssiInDistanceMeasurementResult;
 import static com.android.server.ranging.common.RangingUtils.InternalReason;
 import static com.android.server.ranging.common.RangingUtils.convertBluetoothReasonCode;
 
@@ -45,6 +44,8 @@ import android.util.Log;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 
+import com.android.modules.utils.build.SdkLevel;
+import com.android.server.ranging.RangingInjector;
 import com.android.server.ranging.RangingTechnology;
 import com.android.server.ranging.common.RangingUtils;
 
@@ -300,9 +301,18 @@ class CsSession {
         BleSpecificData.Builder bleCsSpecificDataBuilder =
                 new BleSpecificData.Builder().setDelaySpreadMeters(result.getDelaySpreadMeters());
 
-        if (includePowerAndRssiInDistanceMeasurementResult()) {
+        if (SdkLevel.isAtLeastC()) {
             dataBuilder.setRssi(result.getRssiDbm());
             bleCsSpecificDataBuilder.setRemoteTxPowerDbm(result.getRemoteTxPowerDbm());
+        }
+
+        if (RangingInjector.isFlagEnabled("rangingStackUpdates26Q4")) {
+            double rawConfidence = result.getConfidenceLevel();
+            if (Double.isNaN(rawConfidence) || rawConfidence < 0.0 || rawConfidence > 1.0) {
+                Log.i(TAG, "Invalid raw confidence: " + rawConfidence);
+            } else {
+                bleCsSpecificDataBuilder.setRawConfidence(rawConfidence);
+            }
         }
 
         dataBuilder.setRangingDataExtras(
@@ -342,16 +352,23 @@ class CsSession {
                         synchronized (sCsSessions) {
                             for (CsAdapter adapter : mCsAdapters) {
                                 if (adapter.getStateMachineState() == CsAdapter.State.STARTED) {
-                                    if (!adapter.getDataNotificationManager().shouldSendResult(
-                                            result.getResultMeters())) {
-                                        Log.i(TAG, "DistanceMeasurement onResult skipping adapter "
-                                                + adapter.getId());
+                                    if (!adapter.getDataNotificationManager()
+                                            .shouldSendResult(result.getResultMeters())) {
+                                        Log.i(
+                                                TAG,
+                                                "DistanceMeasurement onResult skipping adapter "
+                                                        + adapter.getId());
                                         continue;
                                     }
 
-                                    Log.i(TAG, "DistanceMeasurement onResult for adapter "
-                                            + adapter.getId() + " : " + result.getResultMeters()
-                                            + ", " + result.getErrorMeters());
+                                    Log.i(
+                                            TAG,
+                                            "DistanceMeasurement onResult for adapter "
+                                                    + adapter.getId()
+                                                    + " : "
+                                                    + result.getResultMeters()
+                                                    + ", "
+                                                    + result.getErrorMeters());
                                     adapter.getCallbacks()
                                             .onRangingData(adapter.mRangingDevice, rangingData);
                                 }

@@ -18,6 +18,8 @@ package com.android.server.ranging;
 
 import android.annotation.Nullable;
 import android.content.AttributionSource;
+import android.location.Location;
+import com.android.server.ranging.oob.packets.LocationUpdate;
 import android.ranging.RangingData;
 import android.ranging.RangingDevice;
 import android.ranging.raw.RawResponderRangingConfig;
@@ -61,6 +63,8 @@ public interface RangingAdapter {
     default void removePeer(RangingDevice device) {}
 
     default void reconfigureRangingInterval(int intervalSkipCount) {}
+
+    default void updateRangingRoundsDtTag(byte[] rangingRoundIndexes) {}
 
     default void appForegroundStateUpdated(boolean appInForeground) {
         if (appInForeground) {
@@ -122,5 +126,9 @@ public interface RangingAdapter {
          * @param reason why the session was closed.
          */
         void onClosed(@InternalReason int reason);
+
+        default void onRangingRoundsUpdateDtTagStatus(@NonNull byte[] rangingRoundIndexes) {}
+
+        default void onLocalLocationUpdate(@NonNull RangingDevice peer, @NonNull LocationUpdate update) {}
     }
 }

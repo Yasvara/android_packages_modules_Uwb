@@ -30,8 +30,6 @@ import java.util.Objects;
 
 /**
  * This class contains the UWB ranging data
- *
- * @hide
  */
 @SystemApi
 public final class RangingReport implements Parcelable {
@@ -69,9 +67,6 @@ public final class RangingReport implements Parcelable {
         return mRangingReportMetadata;
     }
 
-    /**
-     * @hide
-     */
     @Override
     public boolean equals(@Nullable Object obj) {
         if (this == obj) {
@@ -87,9 +82,6 @@ public final class RangingReport implements Parcelable {
         return false;
     }
 
-    /**
-     * @hide
-     */
     @Override
     public int hashCode() {
         return Objects.hash(mRangingMeasurements, PersistableBundleUtils
@@ -125,7 +117,6 @@ public final class RangingReport implements Parcelable {
                 }
     };
 
-    /** @hide **/
     @Override
     public String toString() {
         return "RangingReport["

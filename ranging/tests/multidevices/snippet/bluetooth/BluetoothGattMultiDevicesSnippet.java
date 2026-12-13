@@ -55,6 +55,12 @@ public class BluetoothGattMultiDevicesSnippet implements Snippet {
 
     @Rpc(description = "Reset the state of client + server")
     public void reset() throws Throwable {
+        if (mGattServer != null) {
+            mGattServer.close();
+        }
+        if (mGattClient != null) {
+            mGattClient.disconnect(null);
+        }
         mGattServer = new BluetoothGattMultiDevicesServer(mContext, mBluetoothManager);
         mGattClient = new BluetoothGattMultiDevicesClient(mContext, mBluetoothManager);
     }
@@ -156,6 +162,21 @@ public class BluetoothGattMultiDevicesSnippet implements Snippet {
         return runWithShellPermission(() -> mGattClient.isRemoteDeviceBonded());
     }
 
+    @Rpc(description = "Check if a specific remote device is bonded")
+    public boolean isDeviceBonded(String address) throws Throwable {
+        return runWithShellPermission(
+                () -> {
+                    BluetoothDevice device =
+                            mBluetoothManager.getAdapter().getRemoteDevice(address);
+                    return device != null && device.getBondState() == BluetoothDevice.BOND_BONDED;
+                });
+    }
+
+    @Rpc(description = "Check if currently connected as a GATT client to any server")
+    public boolean isConnected() throws Throwable {
+        return runWithShellPermission(() -> mGattClient != null && mGattClient.isConnected());
+    }
+
     @Rpc(description = "Remove bond with the remote device")
     public boolean removeBond(String remoteAddress) throws Throwable {
         return runWithShellPermission(() -> removeBondImpl(remoteAddress));
@@ -225,8 +246,8 @@ public class BluetoothGattMultiDevicesSnippet implements Snippet {
     }
 
     private void runWithShellPermission(Runnable action) throws Throwable {
-        Utils.adoptShellPermission();
         try {
+            Utils.adoptShellPermission();
             action.run();
         } finally {
             Utils.dropShellPermission();
@@ -234,8 +255,8 @@ public class BluetoothGattMultiDevicesSnippet implements Snippet {
     }
 
     private <T> T runWithShellPermission(ThrowingSupplier<T> action) throws Throwable {
-        Utils.adoptShellPermission();
         try {
+            Utils.adoptShellPermission();
             return action.get();
         } finally {
             Utils.dropShellPermission();

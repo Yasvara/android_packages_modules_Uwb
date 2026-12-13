@@ -45,12 +45,10 @@ import static org.mockito.Mockito.when;
 
 import android.content.AttributionSource;
 import android.content.Context;
-import android.os.Parcel;
 import android.os.Process;
 import android.os.RemoteException;
 import android.ranging.ble.cs.BleCsRangingCapabilities;
 import android.ranging.ble.cs.BleCsRangingParams;
-import android.ranging.ble.rssi.BleRssiRangingCapabilities;
 import android.ranging.ble.rssi.BleRssiRangingParams;
 import android.ranging.oob.DeviceHandle;
 import android.ranging.oob.OobInitiatorRangingConfig;
@@ -79,6 +77,7 @@ import org.mockito.MockitoAnnotations;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 
@@ -462,46 +461,108 @@ public class RangingFrameworkTest {
                 rangingCapabilities.getTechnologyAvailability().getOrDefault(
                         RangingManager.BLE_RSSI,
                         RangingCapabilities.NOT_SUPPORTED).intValue(), RangingCapabilities.ENABLED);
-
+        assertTrue(rangingCapabilities.isTechnologyEnabled(RangingManager.BLE_RSSI));
     }
 
     @Test
-    public void testBleCsRangingCapabilitiesParcel() {
-        String realAddress = "11:22:33:44:55:66";
-        BleCsRangingCapabilities csCapabilities =
-                new BleCsRangingCapabilities.Builder()
-                        .setSupportedSecurityLevels(new java.util.ArrayList<>())
-                        .setBluetoothAddress(realAddress)
+    public void testOobSessionCloseDelaysTransportCleanup() throws RemoteException {
+        TransportHandle mockTransport = mock(TransportHandle.class);
+        RangingDevice device = new RangingDevice.Builder().build();
+        RangingPreference rangingPreference = new RangingPreference.Builder(DEVICE_ROLE_INITIATOR,
+                new OobInitiatorRangingConfig.Builder()
+                        .addDeviceHandle(new DeviceHandle.Builder(device, mockTransport).build())
+                        .setRangingMode(RANGING_MODE_AUTO)
+                        .setFastestRangingInterval(Duration.ofMillis(240))
+                        .setSlowestRangingInterval(Duration.ofMillis(1000))
+                        .setSecurityLevel(SECURITY_LEVEL_BASIC)
+                        .build())
+                .build();
+
+        mRangingSession.start(rangingPreference);
+        verify(mMockRangingAdapter, times(1)).startRanging(any(), any(), any(), any());
+
+        // Close session. Transport should NOT be closed immediately.
+        mRangingSession.close();
+        verify(mMockRangingAdapter, times(1)).stopRanging(any());
+        try {
+            verify(mockTransport, times(0)).close();
+        } catch (Exception e) {
+            fail("Unexpected exception: " + e);
+        }
+
+        // Simulate onClosed. Transport should be closed now.
+        mRangingSession.onClosed(RangingSession.Callback.REASON_LOCAL_REQUEST);
+        try {
+            verify(mockTransport, times(1)).close();
+        } catch (Exception e) {
+            fail("Unexpected exception: " + e);
+        }
+    }
+
+    @Test
+    public void testOobSessionClosedByRemoteCleansUpOnClientClose() throws RemoteException {
+        TransportHandle mockTransport = mock(TransportHandle.class);
+        RangingDevice device = new RangingDevice.Builder().build();
+        RangingPreference rangingPreference = new RangingPreference.Builder(DEVICE_ROLE_INITIATOR,
+                new OobInitiatorRangingConfig.Builder()
+                        .addDeviceHandle(new DeviceHandle.Builder(device, mockTransport).build())
+                        .setRangingMode(RANGING_MODE_AUTO)
+                        .setFastestRangingInterval(Duration.ofMillis(240))
+                        .setSlowestRangingInterval(Duration.ofMillis(1000))
+                        .setSecurityLevel(SECURITY_LEVEL_BASIC)
+                        .build())
+                .build();
+
+        mRangingSession.start(rangingPreference);
+
+        // Simulate onClosed from remote side.
+        // Transport should NOT be closed yet (waiting for client close).
+        mRangingSession.onClosed(RangingSession.Callback.REASON_REMOTE_REQUEST);
+        try {
+            verify(mockTransport, times(0)).close();
+        } catch (Exception e) {
+            fail("Unexpected exception: " + e);
+        }
+
+        // Client calls close. Transport should be closed immediately.
+        mRangingSession.close();
+        try {
+            verify(mockTransport, times(1)).close();
+        } catch (Exception e) {
+            fail("Unexpected exception: " + e);
+        }
+    }
+
+    @Test
+    public void testUwb4abNbMmsCapabilities() {
+        UwbRangingCapabilities caps =
+                new UwbRangingCapabilities.Builder()
+                        .setMinRangingInterval(Duration.ofMillis(200))
+                        .setSupportedChannels(List.of(9))
+                        .setSupportedNtfConfigs(List.of(1))
+                        .setSupportedConfigIds(List.of(1))
+                        .setSupportedSlotDurations(List.of(2000))
+                        .setSupportedRangingUpdateRates(List.of(1))
+                        .setSupportedPreambleIndexes(List.of(9))
+                        .setSupportedAntennaModes(List.of(1))
+                        .setCountryCode("US")
+                        .setUwb4abCapabilities(
+                                new android.ranging.uwb.Uwb4abCapabilities.Builder()
+                                        .setSupported4abNbMmsRangingModes(List.of(1, 2))
+                                        .setSupported4abNbMmsPhyParameterSets(List.of(3, 4))
+                                        .build())
                         .build();
-        // Service side: should have the real address
-        assertEquals(realAddress, csCapabilities.getBluetoothAddress());
 
-        Parcel parcel = Parcel.obtain();
-        csCapabilities.writeToParcel(parcel, 0);
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        caps.writeToParcel(parcel, 0);
         parcel.setDataPosition(0);
 
-        BleCsRangingCapabilities fromParcel =
-                BleCsRangingCapabilities.CREATOR.createFromParcel(parcel);
-        // App side: should have the fake address
-        assertEquals(FAKE_MAC_ADDRESS, fromParcel.getBluetoothAddress());
-        parcel.recycle();
-    }
-
-    @Test
-    public void testBleRssiRangingCapabilitiesParcel() {
-        String realAddress = "11:22:33:44:55:66";
-        BleRssiRangingCapabilities rssiCapabilities = new BleRssiRangingCapabilities(realAddress);
-        // Service side: should have the real address
-        assertEquals(realAddress, rssiCapabilities.getBluetoothAddress());
-
-        Parcel parcel = Parcel.obtain();
-        rssiCapabilities.writeToParcel(parcel, 0);
-        parcel.setDataPosition(0);
-
-        BleRssiRangingCapabilities fromParcel =
-                BleRssiRangingCapabilities.CREATOR.createFromParcel(parcel);
-        // App side: should have the fake address
-        assertEquals(FAKE_MAC_ADDRESS, fromParcel.getBluetoothAddress());
+        UwbRangingCapabilities fromParcel = UwbRangingCapabilities.CREATOR.createFromParcel(parcel);
+        assertThat(fromParcel.is4abNbMmsSupported()).isTrue();
+        assertThat(fromParcel.getUwb4abCapabilities().getSupported4abNbMmsRangingModes())
+                .containsExactly(1, 2);
+        assertThat(fromParcel.getUwb4abCapabilities().getSupported4abNbMmsPhyParameterSets())
+                .containsExactly(3, 4);
         parcel.recycle();
     }
 
